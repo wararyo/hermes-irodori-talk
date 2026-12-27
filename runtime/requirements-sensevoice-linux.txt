@@ -1,0 +1,3 @@
+# Add only for the optional SenseVoice sidecar.
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4

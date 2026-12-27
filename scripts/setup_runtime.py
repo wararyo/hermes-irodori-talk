@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Prepare an isolated Linux runtime; never run the voice server or alter Hermes settings."""
+
+import argparse
+import bz2
+from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
+import errno
+import hashlib
+from http.client import HTTPException
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE = ROOT / 'runtime/requirements-linux.txt'
+ASR = ROOT / 'runtime/requirements-sensevoice-linux.txt'
+MODEL_KEYS = ('gemma', 'mmproj', 'irodori')
+SPEECH_FILES = {'speech': ('runtime/bin/speech', 0o755),
+                'libspeech.so.4': ('runtime/bin/libspeech.so.4', 0o644)}
+SENSEVOICE_DIR = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'
+ASR_FILES = {f'{SENSEVOICE_DIR}/{name}': (f'models/sensevoice/{name}', 0o644)
+             for name in ('model.int8.onnx', 'tokens.txt')}
+CORE_LIBS = ('libduplex.so', 'libllama.so', 'libmtmd.so', 'libggml.so',
+             'libggml-base.so', 'libggml-cpu.so')
+NATIVE_MARKER = 'runtime/native.json'
+SPEECH_MARKER = 'runtime/speech.json'
+ASR_MARKER = 'models/sensevoice/install.json'
+PYTHON = 'runtime/venv/bin/python'
+BLOCK = 1024 * 1024
+SPEECH_UNPACKED = 128 * BLOCK
+ASR_UNPACKED = 384 * BLOCK
+BUILD_SPACE = 4 * 1024 * BLOCK
+PYTHON_SPACE = 768 * BLOCK
+
+
+class SetupError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Asset:
+    name: str
+    url: str
+    size: int
+    sha256: str
+    path: str
+
+
+def manifest_data():
+    import tomllib
+    with (ROOT / 'runtime/artifacts.toml').open('rb') as f:
+        return tomllib.load(f)
+
+
+def load_manifest():
+    assets = {name: Asset(name, **record) for name, record in manifest_data()['artifact'].items()}
+    for asset in assets.values():
+        relative_parts(asset.path)
+        require_https(asset.url)
+        if asset.size <= 0 or not re.fullmatch(r'[0-9a-f]{64}', asset.sha256):
+            raise SetupError(f'invalid artifact pin: {asset.name}')
+    return assets
+
+
+def relative_parts(text):
+    parts = text.split('/')
+    if '\\' in text or ':' in text or '\x00' in text or any(p in ('', '.', '..') for p in parts):
+        raise SetupError(f'unsafe archive path or destination: {text!r}')
+    return parts
+
+
+def lstat(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def require_directory(path):
+    info = lstat(path)
+    if info is not None and not stat.S_ISDIR(info.st_mode):
+        raise SetupError(f'not a directory (symlinks disallowed): {path}')
+
+
+def state_path(root, relative, *, mkdir=False):
+    """Reject symlink components; the selected state tree belongs to the launching user."""
+    parts = relative_parts(relative)
+    current = root
+    require_directory(current)
+    for part in parts[:-1]:
+        current /= part
+        require_directory(current)
+        if mkdir:
+            current.mkdir(mode=0o700, exist_ok=True)
+    return current / parts[-1]
+
+
+def regular(path):
+    info = lstat(path)
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise SetupError(f'not a regular file (symlinks disallowed): {path}')
+    return info
+
+
+def access(path, mode):
+    return os.access(path, mode, effective_ids=True)
+
+
+def digest(path):
+    with path.open('rb') as reader:
+        return hashlib.file_digest(reader, 'sha256').hexdigest()
+
+
+def matches(path, size, sha256):
+    info = regular(path)
+    return (info is not None and info.st_size == size and not info.st_mode & 0o7022 and access(path, os.R_OK)
+            and digest(path) == sha256)
+
+
+def require_https(url):
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.password is not None:
+        raise SetupError('artifact URLs and redirects must use HTTPS without credentials')
+
+
+class HTTPSRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require_https(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def urlopen_https(request, timeout):
+    require_https(request.full_url)
+    return build_opener(HTTPSRedirect()).open(request, timeout=timeout)
+
+
+def fsync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def transfer(response, writer, remaining, deadline):
+    # read1 yields after one raw read, so slow trickles cannot hide a wall-clock timeout.
+    read = getattr(response, 'read1', response.read)
+    while True:
+        if time.monotonic() >= deadline:
+            raise SetupError('artifact transfer timed out; rerun to resume')
+        chunk = read(min(BLOCK, remaining + 1))
+        if len(chunk) > remaining:
+            return -1
+        if not chunk:
+            return remaining
+        writer.write(chunk)
+        remaining -= len(chunk)
+
+
+def download(root, asset, *, opener=None):
+    dest = state_path(root, asset.path, mkdir=True)
+    if matches(dest, asset.size, asset.sha256):
+        return dest
+    part = dest.with_name(dest.name + '.part')
+    info = regular(part)
+    if info and info.st_nlink != 1:
+        raise SetupError(f'refusing linked partial download: {part}')
+    offset = info.st_size if info else 0
+    if offset == asset.size and matches(part, asset.size, asset.sha256):
+        os.replace(part, dest)
+        fsync_directory(dest.parent)
+        return dest
+    if info and offset >= asset.size:
+        part.unlink()
+        offset = 0
+    require_https(asset.url)
+    headers = {'Accept-Encoding': 'identity', 'User-Agent': 'hermes-irodori-talk-runtime/1'}
+    if offset:
+        headers['Range'] = f'bytes={offset}-'
+    print(f'Download: {asset.name} ({asset.size} bytes; resume at {offset})', flush=True)
+    request = Request(asset.url, headers=headers)
+    with (opener or urlopen_https)(request, timeout=45) as response:
+        if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
+            raise SetupError('unexpected Content-Encoding for artifact')
+        if response.status == 200:
+            offset = 0
+        elif response.status != 206 or not offset or response.headers.get('Content-Range') != (
+                f'bytes {offset}-{asset.size - 1}/{asset.size}'):
+            raise SetupError(f'invalid status or Content-Range for {asset.name}')
+        expected = asset.size - offset
+        length = response.headers.get('Content-Length')
+        if length is not None and length != str(expected):
+            raise SetupError(f'unexpected Content-Length (pinned size) for {asset.name}')
+        fd = os.open(part, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'wb') as writer:
+            info = os.fstat(writer.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise SetupError(f'refusing non-regular or linked partial download: {part}')
+            os.fchmod(writer.fileno(), 0o600)
+            writer.truncate(offset)
+            writer.seek(offset)
+            pending = transfer(response, writer, expected, time.monotonic() + 12 * 3600)
+            writer.flush()
+            os.fsync(writer.fileno())
+    if pending < 0:
+        part.unlink()
+        raise SetupError(f'artifact exceeds pinned size: {asset.name}')
+    if pending:
+        raise SetupError(f'short download of {asset.name}; rerun to resume')
+    if not matches(part, asset.size, asset.sha256):
+        part.unlink()
+        raise SetupError(f'SHA-256 mismatch for {asset.name}; invalid partial removed')
+    os.replace(part, dest)
+    fsync_directory(dest.parent)
+    return dest
+
+
+class BoundedReader:
+    """Bound tar metadata as well as declared members before tarfile parses it."""
+
+    def __init__(self, stream, limit):
+        self.stream = stream
+        self.remaining = limit
+
+    def read(self, size):
+        chunk = self.stream.read(min(size, self.remaining + 1))
+        self.remaining -= len(chunk)
+        if self.remaining < 0:
+            raise SetupError('archive exceeds allowed expanded size')
+        return chunk
+
+
+def extract_selected(archive, kind, stage, selected, limit):
+    """Never extract archive metadata, links, or arbitrary paths."""
+    remaining = limit
+    seen = set()
+    extracted = set()
+    with ExitStack() as stack:
+        if kind == 'zip':
+            source = stack.enter_context(zipfile.ZipFile(archive))
+            members = source.infolist()
+        elif kind == 'tar.bz2':
+            raw = stack.enter_context(bz2.open(archive, 'rb'))
+            stream = BoundedReader(raw, limit + 16 * 1024)
+            members = source = stack.enter_context(tarfile.open(fileobj=stream, mode='r|'))
+        else:
+            raise SetupError(f'unsupported archive format: {kind}')
+        for index, member in enumerate(members):
+            if index >= 128:
+                raise SetupError('too many archive members')
+            if kind == 'zip':
+                name, size = member.orig_filename, member.file_size
+                is_dir = member.is_dir()
+                is_file = not is_dir and stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
+                open_file = source.open
+            else:
+                name, size = member.name, member.size
+                is_dir, is_file = member.isdir(), member.isreg() and member.sparse is None
+                open_file = source.extractfile
+            relative_parts(name.removesuffix('/') if is_dir else name)
+            if name in seen:
+                raise SetupError(f'duplicate archive member: {name}')
+            seen.add(name)
+            if size < 0 or size > remaining:
+                raise SetupError(f'archive exceeds allowed expanded size: {name}')
+            remaining -= size
+            if name not in selected:
+                continue
+            if not is_file or size == 0:
+                raise SetupError(f'expected a nonempty regular file: {name}')
+            relative, mode = selected[name]
+            output = state_path(stage, relative, mkdir=True)
+            with open_file(member) as reader, output.open('xb') as writer:
+                while chunk := reader.read(min(BLOCK, size + 1)):
+                    if len(chunk) > size:
+                        raise SetupError(f'archive member exceeds declared size: {name}')
+                    writer.write(chunk)
+                    size -= len(chunk)
+                if size:
+                    raise SetupError(f'short archive member: {name}')
+                os.fchmod(writer.fileno(), mode)
+                writer.flush()
+                os.fsync(writer.fileno())
+            extracted.add(name)
+    missing = selected.keys() - extracted
+    if missing:
+        raise SetupError(f'missing archive members: {", ".join(sorted(missing))}')
+
+
+def file_record(path, mode):
+    info = regular(path)
+    needed = os.R_OK | (os.X_OK if mode & 0o100 else 0)
+    if (not info or not info.st_size or stat.S_IMODE(info.st_mode) & 0o7022 or
+            (stat.S_IMODE(info.st_mode) & 0o700) != (mode & 0o700) or not access(path, needed)):
+        raise SetupError(f'missing file or incorrect permissions: {path}')
+    return {'size': info.st_size, 'sha256': digest(path), 'mode': mode}
+
+
+def read_marker(root, marker):
+    path = state_path(root, marker)
+    info = regular(path)
+    if not info or info.st_size > 128 * 1024:
+        return {}
+    try:
+        with path.open(encoding='utf-8') as reader:
+            value = json.load(reader)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def installed(root, marker, identity, files, *, extra=None):
+    record = read_marker(root, marker)
+    inventory = record.get('files')
+    if record.get('identity') != identity or not isinstance(inventory, dict) or files.keys() - inventory.keys():
+        return False
+    for relative in inventory:
+        if relative in files:
+            mode = files[relative]
+        elif extra and extra(relative):
+            mode = 0o644
+        else:
+            return False
+        try:
+            actual = file_record(state_path(root, relative), mode)
+        except SetupError:
+            return False
+        if actual != inventory[relative]:
+            return False
+    return True
+
+
+def publish(root, stage, marker, identity, files):
+    records = {relative: file_record(state_path(stage, relative), mode) for relative, mode in files.items()}
+    paths = {relative: state_path(root, relative, mkdir=True) for relative in files}
+    destination = state_path(root, marker, mkdir=True)
+    for path in (*paths.values(), destination):
+        regular(path)
+    staged_marker = stage / 'install.json'
+    with staged_marker.open('x', encoding='utf-8') as writer:
+        json.dump({'identity': identity, 'files': records}, writer, sort_keys=True, indent=2)
+        writer.write('\n')
+        writer.flush()
+        os.fsync(writer.fileno())
+    for relative, target in paths.items():
+        os.replace(stage / relative, target)
+    for directory in {p.parent for p in paths.values()}:
+        fsync_directory(directory)
+    # Do not advertise a successful group until every individual file has been published.
+    os.replace(staged_marker, destination)
+    fsync_directory(destination.parent)
+
+
+def installed_files(selected):
+    return dict(selected.values())
+
+
+def install_archive(root, asset, marker, kind, selected, limit):
+    files = installed_files(selected)
+    if installed(root, marker, asset.sha256, files):
+        return
+    archive = download(root, asset)
+    staging_parent = state_path(root, f'{marker}.stage', mkdir=True).parent
+    with tempfile.TemporaryDirectory(prefix='.unpack-', dir=staging_parent) as tmp:
+        stage = Path(tmp)
+        extract_selected(archive, kind, stage, selected, limit)
+        publish(root, stage, marker, asset.sha256, files)
+    if not installed(root, marker, asset.sha256, files):
+        raise SetupError(f'installed archive did not verify: {asset.name}')
+
+
+def build_tools(backend):
+    tools = ('git', 'cmake', 'ninja', 'ctest', 'cc', 'c++')
+    return tools + (('glslc',) if backend == 'vulkan' else ())
+
+
+def sources():
+    pins = manifest_data()['source']
+    for pin in pins.values():
+        require_https(pin['url'])
+        if not re.fullmatch(r'[0-9a-f]{40}', pin['rev']):
+            raise SetupError('source revisions must be full commit IDs')
+    return pins
+
+
+def checked_run(args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def checkout(path, pin, env):
+    git = ['git', '-c', 'core.hooksPath=/dev/null', '-C', path]
+    path.mkdir()
+    checked_run(git + ['init', '--quiet'], env=env)
+    checked_run(git + ['fetch', '--quiet', '--depth=1', '--no-tags', '--no-recurse-submodules',
+                       pin['url'], pin['rev']], env=env, timeout=900)
+    checked_run(git + ['checkout', '--quiet', '--detach', 'FETCH_HEAD'], env=env)
+    revision = checked_run(git + ['rev-parse', 'HEAD'], env=env, capture_output=True, text=True).stdout.strip()
+    if revision != pin['rev']:
+        raise SetupError(f'wrong source revision: {path.name}')
+
+
+def native_identity(backend):
+    return {'recipe': 1, 'backend': backend, **{name: pin['rev'] for name, pin in sources().items()}}
+
+
+def native_files(backend):
+    libs = CORE_LIBS + (('libggml-vulkan.so',) if backend == 'vulkan' else ())
+    return {f'runtime/lib/{name}': 0o644 for name in libs}
+
+
+def library_path(relative):
+    return re.fullmatch(r'runtime/lib/(?:lib(?:llama|mtmd|ggml(?:-[a-z\d-]+)?))\.so(?:\.\d+)*', relative)
+
+
+def native_ready(root, backend):
+    return installed(root, NATIVE_MARKER, native_identity(backend), native_files(backend), extra=library_path)
+
+
+def require_same_backend(root, backend, assets):
+    native = read_marker(root, NATIVE_MARKER).get('identity')
+    speech = read_marker(root, SPEECH_MARKER).get('identity')
+    other = 'cpu' if backend == 'vulkan' else 'vulkan'
+    if (isinstance(native, dict) and native.get('backend') == other) or speech == assets[f'speech_{other}'].sha256:
+        raise SetupError('use a separate --state-dir for each backend; refusing to mix CPU and Vulkan artifacts')
+
+
+def build_native(root, backend, jobs):
+    if native_ready(root, backend):
+        return
+    pins = sources()
+    parent = state_path(root, NATIVE_MARKER, mkdir=True).parent
+    env = dict(os.environ)
+    # Do not inherit Git working-tree overrides, per-user hooks or URL rewrite rules.
+    env = {key: val for key, val in env.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
+    flags = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON',
+             '-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON', '-DCMAKE_INSTALL_RPATH=$ORIGIN']
+    with tempfile.TemporaryDirectory(prefix='.build-', dir=parent) as tmp:
+        work = Path(tmp)
+        llama, duplex = work / 'llama', work / 'duplex'
+        llama_build, duplex_build = work / 'llama-build', work / 'duplex-build'
+        checkout(llama, pins['llama'], env)
+        checkout(duplex, pins['duplex'], env)
+        checked_run(['cmake', '-S', llama, '-B', llama_build, *flags, '-DBUILD_SHARED_LIBS=ON',
+                     '-DGGML_NATIVE=OFF', f'-DGGML_VULKAN={"ON" if backend == "vulkan" else "OFF"}',
+                     '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_EXAMPLES=OFF', '-DLLAMA_BUILD_SERVER=OFF',
+                     '-DLLAMA_BUILD_TOOLS=ON', '-DLLAMA_OPENSSL=OFF'], env=env)
+        parallel = ['--parallel', str(jobs)]
+        checked_run(['cmake', '--build', llama_build, '--target', 'llama', 'mtmd', 'llama-bench', *parallel], env=env)
+        checked_run(['cmake', '-S', duplex, '-B', duplex_build, *flags, f'-DLLAMA_CPP_DIR={llama}',
+                     f'-DLLAMA_BUILD_DIR={llama_build}', '-DDUPLEX_BUILD_TESTS=ON'], env=env)
+        env['LD_LIBRARY_PATH'] = str(llama_build / 'bin')
+        checked_run(['cmake', '--build', duplex_build, *parallel], env=env)
+        checked_run(['ctest', '--test-dir', duplex_build, '--output-on-failure', '--no-tests=error'], env=env)
+        stage = work / 'output'
+        stage.mkdir()
+        lib_dir = llama_build / 'bin'
+        files = native_files(backend)
+        for lib in lib_dir.iterdir():
+            relative = f'runtime/lib/{lib.name}'
+            if library_path(relative):
+                files[relative] = 0o644
+        copies = {}
+        for relative in files:
+            path = state_path(stage, relative, mkdir=True)
+            source = duplex_build / path.name if path.name == 'libduplex.so' else lib_dir / path.name
+            real = source.resolve(strict=True)
+            if real.parent != source.parent or not stat.S_ISREG(real.stat().st_mode):
+                raise SetupError(f'unexpected build product: {source}')
+            if real in copies:
+                os.link(copies[real], path)
+            else:
+                with real.open('rb') as reader, path.open('xb') as writer:
+                    shutil.copyfileobj(reader, writer)
+                    os.fchmod(writer.fileno(), 0o644)
+                    writer.flush()
+                    os.fsync(writer.fileno())
+                copies[real] = path
+        # dlopen + ABI symbol binding only: no model or Vulkan device initialization.
+        check = ('import ctypes, sys; dll = ctypes.CDLL(sys.argv[1]); '
+                 'sys.exit(dll.duplex_kv_api_version() != 1)')
+        checked_run([sys.executable, '-I', '-B', '-c', check, stage / 'runtime/lib/libduplex.so'],
+                    env={key: val for key, val in env.items() if not key.startswith('LD_')}, timeout=30)
+        publish(root, stage, NATIVE_MARKER, native_identity(backend), files)
+    if not native_ready(root, backend):
+        raise SetupError('installed native libraries did not verify')
+
+
+def requirements(with_asr):
+    names = {}
+    for path in (CORE, ASR) if with_asr else (CORE,):
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if line and not line.startswith('#'):
+                name, version = line.split('==')
+                names[name.replace('-', '_')] = version
+    return names
+
+
+def python_ready(root, with_asr):
+    path = state_path(root, PYTHON)
+    try:
+        file_record(path, 0o755)
+    except SetupError:
+        return False
+    cfg = path.parent.parent / 'pyvenv.cfg'
+    info = regular(cfg)
+    if not info or info.st_size > 16 * 1024 or not access(cfg, os.R_OK):
+        return False
+    lines = cfg.read_text(encoding='utf-8', errors='replace').splitlines()
+    settings = dict(line.split(' = ', 1) for line in lines if ' = ' in line)
+    version = re.fullmatch(r'(3\.(?:12|13|14))\.\d+.*', settings.get('version', ''))
+    if not version or settings.get('include-system-site-packages') != 'false':
+        return False
+    site = f'runtime/venv/lib/python{version[1]}/site-packages'
+    for name, pinned in requirements(with_asr).items():
+        metadata = state_path(root, f'{site}/{name}-{pinned}.dist-info/METADATA')
+        info = regular(metadata)
+        if not info or not info.st_size or not access(metadata, os.R_OK):
+            return False
+    return True
+
+
+def install_python(root, with_asr):
+    env = {key: val for key, val in os.environ.items() if not key.startswith(('PIP_', 'PYTHON', 'VIRTUAL_ENV'))}
+    env['PIP_CONFIG_FILE'] = os.devnull
+    env['TMPDIR'] = str(state_path(root, 'runtime/.tmp', mkdir=True).parent)
+    path = state_path(root, PYTHON)
+    check = 'import aiohttp, numpy' + ('; import sherpa_onnx' if with_asr else '')
+    if python_ready(root, with_asr):
+        try:
+            checked_run([path, '-I', '-B', '-c', check], env=env, timeout=60)
+            return
+        except subprocess.CalledProcessError:
+            pass
+    regular(path)
+    venv = path.parent.parent
+    # venv's entry points embed this path, so create it at its final location, not in a renamed stage.
+    if venv.exists():
+        for child in venv.rglob('*'):
+            if child.is_symlink() and not (child == venv / 'lib64' and os.readlink(child) == 'lib'):
+                raise SetupError(f'unexpected symlink in setup venv: {child}')
+    checked_run([sys.executable, '-I', '-B', '-m', 'venv', '--copies', venv], env=env, timeout=300)
+    locks = ['-r', CORE] + (['-r', ASR] if with_asr else [])
+    checked_run([path, '-I', '-B', '-m', 'pip', '--isolated', '--disable-pip-version-check', 'install',
+                 '--index-url', 'https://pypi.org/simple', '--no-cache-dir', '--only-binary=:all:',
+                 '--no-compile', '--force-reinstall', '--timeout', '45', *locks], env=env, timeout=900)
+    checked_run([path, '-I', '-B', '-m', 'pip', 'check'], env=env, timeout=60)
+    checked_run([path, '-I', '-B', '-c', check], env=env, timeout=60)
+    if not python_ready(root, with_asr):
+        raise SetupError('installed Python dependencies did not verify')
+
+
+def render_devices():
+    return [path for path in sorted(Path('/dev/dri').glob('renderD*'))
+            if (info := lstat(path)) and stat.S_ISCHR(info.st_mode)]
+
+
+def existing_parent(path):
+    while not path.exists():
+        path = path.parent
+    return path
+
+
+def report_check(root, args, assets):
+    checkpoint = existing_parent(root)
+    print(f'State: {root}\nFree space: {shutil.disk_usage(checkpoint).free} bytes ({checkpoint})')
+    print(f'Host: {platform.system()} {platform.machine()}, CPython {platform.python_version()}, euid={os.geteuid()}')
+    missing_tools = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
+    print('Build tools (needed only for --build-native): ' + (', '.join(missing_tools) + ' missing' if missing_tools else 'found'))
+    if args.backend == 'vulkan':
+        devices = render_devices()
+        usable = [path for path in devices if access(path, os.R_OK | os.W_OK)]
+        print('Vulkan renderD* (effective read/write; no device opened): ' +
+              (', '.join(f'{path} ({"accessible" if path in usable else "permission denied"})' for path in devices) or 'none'))
+    else:
+        usable = True
+        print('CPU build/diagnostic only; not the Gateway Vulkan runtime.')
+    speech = assets[f'speech_{args.backend}']
+    results = [
+        (PYTHON, python_ready(root, args.with_asr)),
+        ('runtime/lib/libduplex.so + llama shared libraries', native_ready(root, args.backend)),
+        ('runtime/bin/speech + libspeech.so.4', installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))),
+    ]
+    for key in MODEL_KEYS:
+        asset = assets[key]
+        results.append((asset.path, matches(state_path(root, asset.path), asset.size, asset.sha256)))
+    if args.with_asr:
+        results.append(('models/sensevoice/model.int8.onnx + tokens.txt', installed(
+            root, ASR_MARKER, assets['sensevoice'].sha256, installed_files(ASR_FILES))))
+    for name, present in results:
+        print(f'{"OK" if present else "Missing/invalid"}: {name}')
+    return 0 if usable and all(present for _, present in results) else 1
+
+
+def remaining_download(root, asset):
+    path = state_path(root, asset.path)
+    # The conservative estimate also covers restarting a partial rejected by its origin.
+    return 0 if matches(path, asset.size, asset.sha256) else asset.size
+
+
+@contextmanager
+def apply_lock(root):
+    import fcntl
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno == errno.EAGAIN:
+                raise SetupError(f'another setup is already running: {root}') from exc
+            raise
+        yield
+    finally:
+        os.close(fd)
+
+
+def apply(root, args, assets):
+    if args.build_native or args.download_runtime:
+        require_same_backend(root, args.backend, assets)
+    speech = assets[f'speech_{args.backend}']
+    need_native = args.build_native and not native_ready(root, args.backend)
+    need_speech = args.download_runtime and not installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))
+    need_asr = args.download_models and args.with_asr and not installed(
+        root, ASR_MARKER, assets['sensevoice'].sha256, installed_files(ASR_FILES))
+    if need_native:
+        missing = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
+        if missing:
+            raise SetupError(f'missing native build tools: {", ".join(missing)} (not installed by this script)')
+    if args.install_python and importlib.util.find_spec('ensurepip') is None:
+        raise SetupError('the selected Python needs venv with ensurepip')
+    needed = (BUILD_SPACE if need_native else 0) + (PYTHON_SPACE if args.install_python and not
+                                                    python_ready(root, args.with_asr) else 0)
+    if need_speech:
+        needed += remaining_download(root, speech) + SPEECH_UNPACKED
+    if args.download_models:
+        needed += sum(remaining_download(root, assets[key]) for key in MODEL_KEYS)
+    if need_asr:
+        needed += remaining_download(root, assets['sensevoice']) + ASR_UNPACKED
+    free = shutil.disk_usage(existing_parent(root)).free
+    if free < needed:
+        raise SetupError(f'insufficient free space: {free} bytes available, {needed} bytes needed (estimated)')
+    print(f'State: {root}\nApproved operations require about {needed} additional bytes of free space.', flush=True)
+    if not needed and not root.exists():
+        return
+    with apply_lock(root):
+        if args.build_native or args.download_runtime:
+            require_same_backend(root, args.backend, assets)
+        if args.install_python:
+            install_python(root, args.with_asr)
+        if args.build_native:
+            build_native(root, args.backend, args.jobs)
+        if args.download_runtime:
+            install_archive(root, speech, SPEECH_MARKER, 'zip', SPEECH_FILES, SPEECH_UNPACKED)
+        if args.download_models:
+            for key in MODEL_KEYS:
+                download(root, assets[key])
+            if args.with_asr:
+                install_archive(root, assets['sensevoice'], ASR_MARKER, 'tar.bz2', ASR_FILES, ASR_UNPACKED)
+    print('Approved operations verified. Use --check to assess all launch prerequisites.')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--state-dir', type=Path, required=True, help='absolute plugin data directory (ctx.state.data_dir)')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check', action='store_true', help='local read-only preflight; no downloads or execution of installed artifacts')
+    mode.add_argument('--apply', action='store_true', help='prepare only explicitly approved operations')
+    operations = parser.add_argument_group('apply approvals (independent; no action selected by default)')
+    operations.add_argument('--install-python', action='store_true', help='install pinned Python wheels from PyPI into the private venv')
+    operations.add_argument('--build-native', action='store_true', help='fetch pinned Git sources, build and run model-free CTest')
+    operations.add_argument('--download-runtime', action='store_true', help='download/install the pinned speech.cpp release')
+    operations.add_argument('--download-models', action='store_true', help='download/verify pinned Gemma and Irodori GGUFs')
+    parser.add_argument('--with-asr', action='store_true', help='also check/prepare the optional SenseVoice model and wheels (with respective approvals)')
+    parser.add_argument('--backend', choices=('vulkan', 'cpu'), default='vulkan', help='CPU is for isolated diagnostic builds only')
+    parser.add_argument('--jobs', type=int, default=4, help='build parallelism, 1–32 (default: 4)')
+    args = parser.parse_args(argv)
+    operation_selected = any((args.install_python, args.build_native, args.download_runtime, args.download_models))
+    if args.apply != operation_selected:
+        parser.error('--apply requires at least one of --install-python, --build-native, --download-runtime, --download-models; these flags are not valid with --check')
+    if args.apply and args.with_asr and not (args.install_python or args.download_models):
+        parser.error('--with-asr requires --install-python or --download-models with --apply')
+    if not 1 <= args.jobs <= 32:
+        parser.error('--jobs must be in 1–32')
+    root = args.state_dir
+    if not root.is_absolute() or root == Path('/') or '..' in root.parts:
+        parser.error('--state-dir must be an absolute, canonical, non-symlink directory other than /')
+    if root.is_relative_to(ROOT):
+        parser.error('--state-dir must be outside the plugin source directory')
+    try:
+        if root.resolve() != root:
+            parser.error('--state-dir must not have symlink components')
+        libc = os.confstr('CS_GNU_LIBC_VERSION') if sys.platform == 'linux' else None
+        if platform.machine() != 'x86_64' or not libc:
+            raise SetupError('native setup supports glibc Linux x86_64 only')
+        if tuple(int(part) for part in libc.split()[-1].split('.')[:2]) < (2, 34):
+            raise SetupError('speech.cpp requires glibc 2.34 or later')
+        if (sys.implementation.name != 'cpython' or not (3, 12) <= sys.version_info[:2] <= (3, 14)
+                or sysconfig.get_config_var('Py_GIL_DISABLED')):
+            raise SetupError('run this script with standard (non-free-threaded) CPython 3.12–3.14')
+        assets = load_manifest()
+        require_directory(root)
+        if args.check:
+            return report_check(root, args, assets)
+        apply(root, args, assets)
+        return 0
+    except (SetupError, OSError, HTTPException, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        # A redirect URL may embed a short-lived signing token; do not log it.
+        message = f'HTTP {exc.code}: {exc.reason}' if hasattr(exc, 'code') else str(exc)
+        print(f'Setup: {message}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('Setup interrupted; rerun the same approved operation to resume.', file=sys.stderr)
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())

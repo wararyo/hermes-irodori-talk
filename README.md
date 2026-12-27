@@ -21,3 +21,5 @@ Android コンパニオンは初版の対象外です。別工程で移植する
 ## ネイティブランタイム
 
 プラグインはセットアップ済みのランタイムを確認し、明示的な `runtime_enabled` が設定されたときだけ起動します。配置先は `ctx.state.data_dir`（既定）を中心にし、ブリッジは attach-only の managed Gateway に接続します。`runtime.describe` で明示的添付を有効にし、`hermes chat` の代替は行いません。
+
+Linux の資材準備は [ネイティブ実行の上流とセットアップ](docs/upstream.md) を参照してください。プラグインのインストールではモデルを取得せず、`runtime_enabled` の既定値は `false` です。
