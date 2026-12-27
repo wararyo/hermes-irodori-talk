@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -26,6 +27,10 @@ class PluginSettingsTest(unittest.TestCase):
         ctx.register_platform.call_args.kwargs['check_fn']()
         self.assertEqual(ctx.register_hook.call_args.args[0], 'pre_tool_call')
         self.assertFalse(self.state.exists())
+        # 検証プローブの state には profile_home が無い。登録だけは失敗させない。
+        probe = mock.Mock()
+        probe.state = SimpleNamespace(data_dir=self.state)
+        self.plugin.register(probe)
 
     def test_profile_state_and_activation_default(self):
         options = self.settings.load_settings({}.get, self.state)

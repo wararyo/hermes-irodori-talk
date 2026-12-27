@@ -13,6 +13,10 @@ def check_requirements():
 def _create_adapter(ctx, config, profile_home, data_dir):
     from .adapter import IrodoriTalkAdapter
 
+    if profile_home is None:  # 検証用プローブなど、profile_home を持たない文脈
+        from hermes_constants import get_hermes_home
+
+        profile_home = get_hermes_home()
     return IrodoriTalkAdapter(config, ctx.get_config, data_dir, profile_home)
 
 
@@ -24,7 +28,7 @@ def register(ctx):
     # 登録時はこのプラグインのプロファイルのスコープにある。multiplexer で他のプロファイルとして
     # メソッドが呼ばれる後でも、自分の data_dir と profile を使うよう値を固定する。
     data_dir = ctx.state.data_dir
-    profile_home = ctx.state.profile_home
+    profile_home = getattr(ctx.state, "profile_home", None)
     ctx.register_platform(
         name=PLATFORM_NAME, label="Hermes Irodori Talk",
         adapter_factory=partial(_create_adapter, ctx, profile_home=profile_home, data_dir=data_dir),
