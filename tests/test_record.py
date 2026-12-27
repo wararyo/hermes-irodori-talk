@@ -61,7 +61,7 @@ class RecordTest(base.SessionTest):
             self.assertIn(kind, kinds)
         self.assertEqual(events[kinds.index("tool.call")]["request"], "天気")
         labels = (self.folder() / "labels.txt").read_text(encoding="utf-8")
-        for text in ("相手: やあ", "Hermes: 調べますね。", "Hermes[done]: 天気", "Hermes: 晴れです。"):
+        for text in ("相手: やあ", "Hermes Irodori Talk: 調べますね。", "Hermes[done]: 天気", "Hermes Irodori Talk: 晴れです。"):
             self.assertIn(text, labels)
 
     async def test_interrupted_voice_is_cut_in_recording(self):

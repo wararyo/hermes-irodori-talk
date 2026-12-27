@@ -30,7 +30,7 @@ max_tokens = 320
 
 # 名前はWebページとアプリの表示にも使われる。自分用の名前や人格は、--config で指定する別の TOML に書く。
 [persona]
-name = "Hermes"
+name = "Hermes Irodori Talk"
 prompt = ""                   # 人格の説明。空なら prompts/persona.txt。{name} は名前に置き換わる
 prompts = "server/prompts"
 recall_hours = 24.0           # この時間内に話したことを、次の会話でも覚えている。サーバーを止めると忘れる (0で無効)

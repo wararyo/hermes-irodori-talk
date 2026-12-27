@@ -704,7 +704,7 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.s.last_exchange = ("M5Stackって何", "会社です")
         await self.talk()
         await self.until(lambda: self.hermes.asked)
-        self.assertEqual(self.hermes.asked, ["社員数って公開されてるのかな\n（直前のやり取り: ユーザー「M5Stackって何」Hermes「会社です」）"])
+        self.assertEqual(self.hermes.asked, ["社員数って公開されてるのかな\n（直前のやり取り: ユーザー「M5Stackって何」Hermes Irodori Talk「会社です」）"])
 
     async def offered(self):
         """調べ切れず、続きを調べるかを聞いたところまで進める。"""

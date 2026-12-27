@@ -178,7 +178,7 @@ class Text(unittest.TestCase):
         self.assertAlmostEqual(len(tidy_wav(x)) / 24000, 1.06, delta=0.03)
 
     def test_persona_from_config_file(self):
-        self.assertIn("あなたはHermes、", load_prompts(load(env={}).persona)["persona"])
+        self.assertIn("あなたはHermes Irodori Talk、", load_prompts(load(env={}).persona)["persona"])
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "config.toml")
             with open(path, "w", encoding="utf-8") as f:

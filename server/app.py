@@ -75,12 +75,12 @@ class App:
 
         name, faces = self.cfg.persona.name, find_faces(self.cfg.persona.faces)
 
-        # 画面の中の名前 (元のファイルでは Hermes) を、設定した名前にして返す
+        # 画面の表示名だけを変え、委譲先の Hermes への言及は残す。
         async def index(_):
             page = (root / "index.html").read_text(encoding="utf-8")
             if faces:
                 page = page.replace("<body ", "<body data-faces ", 1)
-            return web.Response(text=page.replace("Hermes", html.escape(name)), content_type="text/html")
+            return web.Response(text=page.replace("Hermes Irodori Talk", html.escape(name)), content_type="text/html")
 
         async def face(request):
             return web.FileResponse(faces[request.match_info["name"]])
