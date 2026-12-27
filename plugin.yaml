@@ -1,0 +1,147 @@
+name: hermes-irodori-talk
+label: Hermes Irodori Talk
+kind: platform
+provides_hooks: [pre_tool_call]
+version: "0.1.0"
+description: "Runs the local Hermes Irodori Talk voice runtime under Hermes Gateway on Linux. Setup and activation are separate."
+config_schema:
+  runtime_enabled:
+    type: bool
+    label: 音声ランタイムを起動する
+    description: セットアップと常駐の確認後に有効にします。プラットフォームの有効化とは別です
+    default: false
+  http_port:
+    type: int
+    label: 会話画面のポート
+    default: 18765
+  bridge_port:
+    type: int
+    label: Hermes ブリッジのポート
+    default: 18790
+  speech_port:
+    type: int
+    label: 音声合成のポート
+    default: 17860
+  startup_timeout:
+    type: float
+    label: 起動を待つ時間（秒）
+    default: 900.0
+  name:
+    type: str
+    label: アシスタントの表示名
+    default: Hermes Irodori Talk
+  persona:
+    type: str
+    label: 人格の説明
+    description: '性格や話し方の指示。{name} は名前に置き換わります。空欄なら標準の人格を使います'
+    default: ""
+  recall_hours:
+    type: float
+    label: 会話を覚えておく時間
+    description: 時間単位。0 で無効
+    default: 24.0
+  voice_sample:
+    type: str
+    label: 声の見本
+    description: WAV または対応する voice.gguf の絶対パス。空欄なら既定の声を使います
+    default: ""
+  speed:
+    type: float
+    label: 話す速さ
+    description: 0.5〜2.0。上げると、語尾が途切れやすくなります
+    default: 1.3
+  voice_style:
+    type: str
+    label: 感情を付けないときの読み方
+    default: "[casual, conversational]"
+  emotion:
+    type: bool
+    label: 声に感情を付ける
+    default: true
+  speak_prob:
+    type: float
+    label: 話し始める確信度
+    description: 0〜1。下げると早く、上げると慎重になります
+    default: 0.75
+  speak_silence:
+    type: int
+    label: 話し始めるまでの無音
+    description: 確信があるときに待つ無音の長さ（1 = 80 ミリ秒）
+    default: 2
+  commit_silence:
+    type: int
+    label: 必ず返答するまでの無音
+    description: 話し終えたか判断できなくても、この長さの無音で返答します（1 = 80 ミリ秒）
+    default: 20
+  interrupt_prob:
+    type: float
+    label: 割り込みの判定
+    description: 0〜1。下げると割り込みで止まりやすくなります
+    default: 0.2
+  barge_in_rms:
+    type: float
+    label: 割り込みとみなす音量
+    description: 周りの音で止まってしまうときは上げます
+    default: 0.018
+  backchannel:
+    type: bool
+    label: 相槌を打つ
+    default: true
+  backchannel_cooldown:
+    type: int
+    label: 相槌の間隔
+    description: 相槌どうしを最低これだけ空けます（1 = 80 ミリ秒）
+    default: 62
+  record:
+    type: bool
+    label: 会話の音声を記録する
+    description: 話した声と文字起こしをファイルに保存します
+    default: false
+  record_max_gb:
+    type: float
+    label: 音声の記録の上限（GB）
+    default: 10.0
+  bridge_model:
+    type: str
+    label: 調べもののモデル
+    description: 空欄なら、プロファイルの設定に従います
+    default: ""
+  bridge_provider:
+    type: str
+    label: 調べもののプロバイダー
+    description: 空欄なら、プロファイルの設定に従います
+    default: ""
+  bridge_reasoning:
+    type: str
+    label: 調べものの推論レベル
+    description: 空欄なら、プロファイルの設定に従います
+    default: ""
+  bridge_timeout:
+    type: float
+    label: 調べものの打ち切り時間（秒）
+    default: 240.0
+  bridge_budget:
+    type: float
+    label: 調べものの目安時間（秒）
+    description: 0 で無効
+    default: 30.0
+  bridge_deep_budget:
+    type: float
+    label: 詳しい調べものの目安時間（秒）
+    description: 「続けて調べて」と頼んだとき。0 で無効
+    default: 200.0
+  state_dir:
+    type: str
+    label: データの保存先
+    description: 絶対パス。空欄なら Hermes プロファイル内のプラグイン用フォルダ
+    default: ""
+  model_dir:
+    type: str
+    label: Gemma 4 E4B のフォルダ
+    description: 絶対パス。空欄ならデータの保存先の models/gemma-4-E4B-it
+    default: ""
+  advanced:
+    type: dict
+    label: 詳細設定
+    description: 'その他の会話設定。例: {"turn": {"noise_prob": 0.2}}'
+    default: {}

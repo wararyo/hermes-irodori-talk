@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins/hermes-irodori-talk"
+PLUGIN_DIR = Path(__file__).resolve().parents[1] / "hermes_plugin"
 
 
 def load_deadline():

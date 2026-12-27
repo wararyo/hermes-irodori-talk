@@ -17,3 +17,7 @@ node --test tests/*.mjs
 - [公開前の権利確認](docs/rights.md)
 
 Android コンパニオンは初版の対象外です。別工程で移植する際は、WebView が注入する `window.IrodoriTalkApp` と PWA が公開する `window.irodoriTalk`（`stop`・`place`）を Kotlin 側でも同時に更新してください。旧 APK との混在はサポートしません。WS 通信プロトコル v2 のメッセージは変更していません。
+
+## ネイティブランタイム
+
+プラグインはセットアップ済みのランタイムを確認し、明示的な `runtime_enabled` が設定されたときだけ起動します。配置先は `ctx.state.data_dir`（既定）を中心にし、ブリッジは attach-only の managed Gateway に接続します。`runtime.describe` で明示的添付を有効にし、`hermes chat` の代替は行いません。

@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import os
 import signal
+import socket
 import ssl
 import subprocess
 import time
@@ -80,7 +81,17 @@ async def main(cfg):
             tls.load_cert_chain(cfg.server.tls_cert, cfg.server.tls_key)
         runner = web.AppRunner(App(cfg, brain, tts, asr, Hermes(cfg.hermes)).build(), access_log=None)
         await runner.setup()
-        await web.TCPSite(runner, cfg.server.host, cfg.server.port, ssl_context=tls, shutdown_timeout=3).start()
+        if (fd := os.environ.get("IRODORI_TALK_LISTEN_FD")) is not None:
+            listener = socket.socket(fileno=int(fd))
+            listener.set_inheritable(False)
+            if (listener.getsockname() != ("127.0.0.1", cfg.server.port)
+                    or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                listener.close()
+                raise ValueError("invalid managed session server listener")
+            site = web.SockSite(runner, listener, ssl_context=tls)
+        else:
+            site = web.TCPSite(runner, cfg.server.host, cfg.server.port, ssl_context=tls, shutdown_timeout=3)
+        await site.start()
         log(f"待ち受け中 {'https' if tls else 'http'}://{cfg.server.host}:{cfg.server.port}/")
         try:
             while child is None or child.poll() is None:
