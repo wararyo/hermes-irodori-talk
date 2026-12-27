@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import importlib.util
+import http.client
 import json
 import os
 import socketserver
@@ -207,6 +208,7 @@ class FakeHermes:
 
     def __init__(self):
         self.calls, self.scripts, self.refuse, self.made, self.sockets = [], [], {}, None, []
+        self.explicit_attachments = self.bad_receipt = False
         self.loop, ready = asyncio.new_event_loop(), threading.Event()
 
         async def start():
@@ -257,19 +259,28 @@ class FakeHermes:
         self.sockets.append(ws)
         await ws.ping()
         tasks = []
+        described = False
         async for m in ws:
             q = json.loads(m.data)
             self.calls.append((q["method"], q["params"]))
             if q["method"] in self.refuse:
                 await ws.send_json({"id": q["id"], "error": {"message": self.refuse[q["method"]]}})
                 continue
-            if q["method"] == "session.create":
+            if q["method"] == "runtime.describe":
+                described = True
+                result = {"capabilities": ["durable-admission-v1"]}
+            elif q["method"] == "image.attach_bytes" and self.explicit_attachments:
+                if not described:
+                    await ws.send_json({"id": q["id"], "error": {"message": "runtime not described"}})
+                    continue
+                result = {"attached": True, "path": "/fixture/photo.jpg", "mime": "image/jpeg"}
+            elif q["method"] == "session.create":
                 result = {"session_id": "live1", "stored_session_id": "s1"}
             elif q["method"] == "session.resume":
                 made = self.made or {"model": "deepseek-v4.1-flash-1214", "provider": "openrouter", "reasoning": "low"}
                 result = {"session_id": "live1", "running": True, "execution_generation": 7, "info": {"launch_request": made}, "messages": ["あ" * 70000]}
             else:
-                result = {"admission_id": "a1", "status": "queued"}
+                result = {"status": "queued"} if self.bad_receipt else {"admission_id": "a1", "status": "queued"}
             await ws.send_json({"id": q["id"], "result": result})
             if q["method"] == "prompt.submit":
                 tasks.append(asyncio.create_task(self.play(ws, self.scripts.pop(0))))
@@ -335,8 +346,7 @@ class ManagedGatewayTest(unittest.TestCase):
         self.assertEqual([m for m, _ in self.hermes.calls], ["session.create", "prompt.submit", "prompt.submit"])
         creation = self.hermes.calls[0][1]
         self.assertTrue(creation.pop("request_id"))
-        self.assertEqual(creation, {"source": "oneshot", "model": "deepseek-v4.1-flash-1214",
-                                    "provider": "openrouter", "reasoning": "low"})
+        self.assertEqual(creation, {"source": "oneshot"})
         self.assertEqual(self.hermes.calls[1][1]["session_id"], "live1")
         self.assertIs(self.hermes.calls[1][1]["finite"], True)
         self.assertEqual(self.control_calls[-1]["params"], {
@@ -465,6 +475,62 @@ class ManagedGatewayTest(unittest.TestCase):
         self.hermes.scripts = [[(0, complete("写真です。"))]]
         self.assertEqual(self.b.ask_hermes("何ですか", emit=self.events.append, photo="anBn"), "写真です。")
         self.assertEqual([m for m, _ in self.hermes.calls], ["session.create", "image.attach_bytes", "prompt.submit"])
+
+    def test_native_describes_then_submits_only_the_explicit_photo(self):
+        self.b.NATIVE_MANAGED = True
+        self.hermes.explicit_attachments = True
+        self.connect()
+        self.hermes.scripts = [[(0, complete("写真です。"))], [(0, complete("続き。"))]]
+        self.assertEqual(self.b.ask_hermes("何ですか", emit=self.events.append, photo="anBn"), "写真です。")
+        self.assertEqual(self.b.ask_hermes("続き", emit=self.events.append), "続き。")
+        self.assertEqual([m for m, _ in self.hermes.calls], ["runtime.describe", "session.create", "image.attach_bytes",
+                                                             "prompt.submit", "prompt.submit"])
+        self.assertEqual(self.hermes.calls[-2][1]["attachments"], [{"path": "/fixture/photo.jpg", "mime": "image/jpeg"}])
+        self.assertNotIn("attachments", self.hermes.calls[-1][1])
+
+    def test_native_will_not_spawn_hermes_even_if_legacy_fallback_is_allowed(self):
+        self.b.NATIVE_MANAGED = True
+        self.b.CLI_FALLBACK = True
+        self.b._down_since -= 100
+        with self.assertRaises(ConnectionError):
+            self.b._connect(dict(os.environ), True)
+        self.assertEqual(self.b.ask_hermes("調べて", emit=self.events.append), self.b.NO_GATEWAY_TEXT)
+
+    def test_native_does_not_retry_an_ambiguous_submit(self):
+        self.b.NATIVE_MANAGED = True
+        self.hermes.explicit_attachments = True
+        self.connect()
+        self.hermes.scripts = [[]]
+        self.hermes.bad_receipt = True
+        with self.assertRaises(self.b._Failed):
+            self.b.ask_hermes("調べて", emit=self.events.append, photo="anBn")
+        self.assertEqual([m for m, _ in self.hermes.calls].count("prompt.submit"), 1)
+        self.assertFalse(self.b._DEADLINE_FILE.exists())
+
+    def test_managed_http_requires_readable_private_token(self):
+        server = self.b.ThreadingHTTPServer(("127.0.0.1", 0), self.b.Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        seen = []
+        self.b.ask_hermes = lambda _request: seen.append(True) or "はい。"
+        def post(token=None):
+            with closing(http.client.HTTPConnection(*server.server_address, timeout=2)) as conn:
+                conn.request("POST", "/ask_hermes", b'{"request":"test"}', {"X-Bridge-Token": token} if token else {})
+                return conn.getresponse().status
+        self.assertEqual(post(), 401)
+        self.b.TOKEN_FILE.write_text("")
+        self.b.TOKEN_FILE.chmod(0o600)
+        self.assertEqual(post(), 401)
+        self.b.TOKEN_FILE.write_text("fixture-value\n")
+        self.b.TOKEN_FILE.chmod(0o644)
+        self.assertEqual(post("fixture-value"), 401)
+        self.b.TOKEN_FILE.chmod(0o600)
+        self.assertEqual(post("wrong"), 401)
+        self.assertEqual(post("fixture-value"), 200)
+        self.assertEqual(seen, [True])
 
     def test_refused_prompt_does_not_trigger_cli_or_recreate(self):
         self.connect()
@@ -653,6 +719,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(len(self.chats), 2)
 
     def test_falls_back_when_the_session_has_other_settings(self):
+        self.b.MODEL = "selected-model"
         self.hermes.made = {"model": "other", "provider": "openrouter", "reasoning": "low"}
         self.assertEqual(self.ask([]), "CLIの答え")
         self.assertNotIn("prompt.submit", self.methods())

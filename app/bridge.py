@@ -12,6 +12,7 @@
 
 import base64
 import hashlib
+import hmac
 import ipaddress
 import itertools
 import json
@@ -50,14 +51,15 @@ def _default_home_dir():
 
 HERMES_HOME = os.environ.get("IRODORI_TALK_HERMES_HOME", _default_home_dir())
 HERMES_BIN = os.environ.get("IRODORI_TALK_HERMES_BIN", f"{HERMES_HOME}/.local/bin/hermes")
-MODEL = os.environ.get("IRODORI_TALK_BRIDGE_MODEL", "deepseek/deepseek-v4.1-flash-1214")
-PROVIDER = os.environ.get("IRODORI_TALK_BRIDGE_PROVIDER", "openrouter")
+MODEL = os.environ.get("IRODORI_TALK_BRIDGE_MODEL", "")
+PROVIDER = os.environ.get("IRODORI_TALK_BRIDGE_PROVIDER", "")
 SESSION = os.environ.get("IRODORI_TALK_BRIDGE_SESSION", "irodori-talk")
 TIMEOUT_SEC = float(os.environ.get("IRODORI_TALK_BRIDGE_TIMEOUT", "240"))
 # 調べものにかける時間の目安 (秒)。近づいたら途中まででまとめさせ、2倍かかっても終わらなければ止める。0 なら TIMEOUT だけ
 BUDGET_SEC = float(os.environ.get("IRODORI_TALK_BRIDGE_BUDGET", "30"))
 USE_GATEWAY = os.environ.get("IRODORI_TALK_BRIDGE_GATEWAY", "1") != "0"  # 0 なら、つなぎっぱなしの接続を使わない
 MANAGED = os.environ.get("IRODORI_TALK_MANAGED") == "1"
+NATIVE_MANAGED = MANAGED and os.environ.get("IRODORI_TALK_NATIVE_MANAGED") == "1"
 # 管理モードで hermes chat を使ってよいか。hermes chat は、Gateway が無ければ起動し、古い版なら止めて置き換えることがある。
 # 親の Gateway を巻き込みうるので、既定では使わない。
 CLI_FALLBACK = os.environ.get("IRODORI_TALK_BRIDGE_CLI_FALLBACK", "0") == "1"
@@ -65,7 +67,7 @@ CLI_FALLBACK = os.environ.get("IRODORI_TALK_BRIDGE_CLI_FALLBACK", "0") == "1"
 ATTACH_AFTER, CHAT_AFTER = 30, 90
 CALL_SEC = 10  # 接続での呼び出し1回の返事を待つ時間
 DEEP_BUDGET_SEC = float(os.environ.get("IRODORI_TALK_BRIDGE_DEEP_BUDGET", "200"))  # 「続けて調べて」と言われたとき
-REASONING = os.environ.get("IRODORI_TALK_BRIDGE_REASONING", "low")  # 空文字なら指定せず、プロファイルの設定に従う
+REASONING = os.environ.get("IRODORI_TALK_BRIDGE_REASONING", "")  # 空文字ならプロファイルの設定に従う
 # 会話の種類。oneshot は Hermes Mobile に通知されないが、Desktop などの一覧に出ない。cli はその逆。
 VOICE_SOURCE = os.environ.get("IRODORI_TALK_BRIDGE_SOURCE", "oneshot")
 LOG_FILE = BASE / "bridge.log"
@@ -195,8 +197,17 @@ def _log(message):
 
 def _token():
     try:
+        if MANAGED:
+            fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as file:
+                info = os.fstat(file.fileno())
+                if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+                        and info.st_nlink == 1 and 0 < info.st_size <= 512):
+                    return ""
+                value = file.read(513).decode("ascii").strip()
+                return value if re.fullmatch(r"[!-~]{1,512}", value) else ""
         return TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return ""
 
 
@@ -222,9 +233,7 @@ _SID_FILE = Path(os.environ.get(
 
 
 def _hermes_model_arg():
-    # Hermes側ではOpenRouterのモデルはプレフィックスなしで指定する
-    # (例: deepseek/deepseek-v4.1-flash-1214 -> deepseek-v4.1-flash-1214)。
-    # プレフィックス付きだと gateway が invalid_params で弾く (実測)。
+    # OpenRouter の明示指定時だけ、Gateway に渡すモデル名の vendor 部を省く。
     if PROVIDER == "openrouter" and "/" in MODEL:
         return MODEL.split("/", 1)[1]
     return MODEL
@@ -432,6 +441,8 @@ class _Gateway:
     PROTOCOL = "hermes-gateway-v1"
 
     def __init__(self, env, attach=not MANAGED):
+        if NATIVE_MANAGED and attach:
+            raise ConnectionError("native bridge requires its owning Gateway")
         if not attach:
             url, offered = _managed_gateway_target(env, self.PROTOCOL)
         else:
@@ -464,6 +475,14 @@ class _Gateway:
         self.closed, self.listener, self.session = threading.Event(), None, None
         self._ids, self._waiting, self._sending = itertools.count(1), {}, threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
+        if NATIVE_MANAGED:
+            try:
+                info = self.call("runtime.describe")
+                if "durable-admission-v1" not in info.get("capabilities", ()):
+                    raise ConnectionError("Gateway does not support explicit voice admission")
+            except Exception:
+                self.close()
+                raise
 
     def close(self):
         try:
@@ -560,7 +579,7 @@ def _connect(env, attach):
     try:
         return _Gateway(env)
     except Exception:
-        if not attach:
+        if NATIVE_MANAGED or not attach:
             raise
     gw = _Gateway(env, attach=True)
     _log("gateway: direct connection failed; using hermes gateway attach")
@@ -569,7 +588,7 @@ def _connect(env, attach):
 
 def _chat_allowed():
     """管理モードで、受け付けられなかった依頼を hermes chat で実行してよいか。"""
-    if not CLI_FALLBACK:
+    if NATIVE_MANAGED or not CLI_FALLBACK:
         return False
     if not USE_GATEWAY:
         return True
@@ -676,7 +695,8 @@ def _open_session(gw, sid):
         return gw.session[1]
     state = gw.call("session.resume", session_id=sid)
     made = (state.get("info") or {}).get("launch_request") or {}
-    if _hermes_model_arg() not in (made.get("model"), made.get("model_requested")) or made.get("provider") != PROVIDER \
+    if (MODEL and _hermes_model_arg() not in (made.get("model"), made.get("model_requested"))) \
+            or (PROVIDER and made.get("provider") != PROVIDER) \
             or (REASONING and made.get("reasoning") != REASONING):
         raise _ReplaceSession("session was created with other settings")
     gw.session = (sid, state["session_id"])
@@ -690,9 +710,9 @@ def _managed_session(gw, source):
             return _open_session(gw, sid)
         except _ReplaceSession:
             pass  # definite refusal, before any prompt was sent
-    state = gw.call("session.create", request_id=uuid.uuid4().hex, source=source,
-                    model=_hermes_model_arg(), provider=PROVIDER,
-                    **({"reasoning": REASONING} if REASONING else {}))
+    routing = {key: value for key, value in {"model": _hermes_model_arg(), "provider": PROVIDER,
+                                            "reasoning": REASONING}.items() if value}
+    state = gw.call("session.create", request_id=uuid.uuid4().hex, source=source, **routing)
     sid, target = state["stored_session_id"], state["session_id"]
     if not all(isinstance(value, str) and value for value in (sid, target)):
         raise RuntimeError("Gateway did not return a session ID")
@@ -709,10 +729,17 @@ def _run_gateway(gw, sid, text, emit, deep, limit, photo=None, *, source=None):
             target = _managed_session(gw, source) if MANAGED and source else _open_session(gw, sid)
         except (OSError, RuntimeError, KeyError) as exc:
             raise _Unavailable(exc) from exc
+        attachments = {}
         if photo:
             try:
-                gw.call("image.attach_bytes", session_id=target, content_base64=photo, filename="photo")  # 次の依頼に付く
-            except (OSError, RuntimeError) as exc:
+                uploaded = gw.call("image.attach_bytes", session_id=target, content_base64=photo, filename="photo")
+                if NATIVE_MANAGED:
+                    path, mime = uploaded.get("path"), uploaded.get("mime")
+                    if (uploaded.get("attached") is not True or not isinstance(path, str) or not Path(path).is_absolute()
+                            or mime not in ("image/png", "image/jpeg", "image/gif", "image/webp")):
+                        raise RuntimeError("Gateway did not stage the image")
+                    attachments = {"attachments": [{"path": path, "mime": mime}]}
+            except (OSError, RuntimeError, AttributeError) as exc:
                 if MANAGED:
                     gw.close()  # 応答だけ失われた場合も、写真を次の依頼に残さない。
                     raise _NoPhoto("Gateway could not attach photo") from exc
@@ -721,8 +748,12 @@ def _run_gateway(gw, sid, text, emit, deep, limit, photo=None, *, source=None):
         _write_deadline(_read_sid() or sid, target, deep, limit)  # 仕上げの依頼では最初のツールから断るので、送る前に書く
         try:
             # finite: hermes chat -q と同じ印。承認が要る危険なコマンドは、AIの判断に任せず必ず止まる
-            admission = gw.call("prompt.submit", session_id=target, input_id=uuid.uuid4().hex, text=text, finite=True)["admission_id"]
-        except (RuntimeError, KeyError) as exc:
+            receipt = gw.call("prompt.submit", session_id=target, input_id=uuid.uuid4().hex, text=text,
+                              finite=True, **attachments)
+            admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
+            if not isinstance(admission, str) or not admission:
+                raise ConnectionError("Gateway submit did not return an admission receipt")
+        except RuntimeError as exc:
             _clear_deadline()
             gw.listener = gw.session = None
             if photo:
@@ -869,8 +900,9 @@ def _run_chat(cmd, env, emit, sid=None, deep=False, limit=None):
 
 def _env():
     env = dict(os.environ)
-    env["HOME"] = HERMES_HOME
-    env["PATH"] = f"{HERMES_HOME}/.local/bin:" + env.get("PATH", "")
+    if not NATIVE_MANAGED:
+        env["HOME"] = HERMES_HOME
+        env["PATH"] = f"{HERMES_HOME}/.local/bin:" + env.get("PATH", "")
     return env
 
 
@@ -885,6 +917,8 @@ def _run_hermes(extra_args, wrapped, source=None, emit=None, sid=None, deep=Fals
     凍結されるため、モデル指定つきの再開はポリシー不一致で弾かれる — 実測)。
     """
     gw = None if chat else _gateway
+    if NATIVE_MANAGED and chat:
+        raise _Unavailable("native bridge does not run hermes chat")
     if MANAGED and not chat:
         if not USE_GATEWAY or gw is None or gw.closed.is_set():
             raise _Unavailable("no connected managed Gateway")
@@ -903,7 +937,7 @@ def _run_hermes(extra_args, wrapped, source=None, emit=None, sid=None, deep=Fals
     cmd = [
         HERMES_BIN, "chat", *extra_args,
         *(["--source", source] if source else []),
-        "--model", _hermes_model_arg(), "--provider", PROVIDER,
+        *(["--model", _hermes_model_arg()] if MODEL else []), *(["--provider", PROVIDER] if PROVIDER else []),
         *(["--reasoning", REASONING] if REASONING else []),
         "--format", "stream-json", "-Q", "-q", wrapped,
     ]
@@ -1102,7 +1136,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         token = _token()
-        if token and self.headers.get("X-Bridge-Token") != token:
+        given = self.headers.get("X-Bridge-Token", "")
+        if ((MANAGED and not token) or
+                (token and not hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8")))):
             self._json(401, {"error": "unauthorized"})
             return
         try:
@@ -1124,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
             self._do_stream(request, payload.get("card") is True, payload.get("deep") is True, photo)
             return
         try:
-            answer = ask_hermes(request)
+            answer = ask_hermes(request, photo=photo) if photo else ask_hermes(request)
         except Exception as exc:  # 音声側はフォールバック文を読み上げる
             _log(f"error: {type(exc).__name__ if MANAGED else exc}")
             self._json(200, {
@@ -1139,7 +1175,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler)
+    if NATIVE_MANAGED:
+        listener = socket.socket(fileno=int(os.environ["IRODORI_TALK_LISTEN_FD"]))
+        listener.set_inheritable(False)
+        if listener.getsockname() != ("127.0.0.1", BIND_PORT) or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            listener.close()
+            raise ValueError("invalid managed bridge listener")
+        server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler, bind_and_activate=False)
+        server.socket.close()
+        server.socket = listener
+        server.server_name, server.server_port = listener.getsockname()
+    else:
+        server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler)
     _clear_deadline()  # 前回、依頼の途中で落ちたときの残り
     _log(f"listening on http://{BIND_HOST}:{BIND_PORT} model={MODEL} provider={PROVIDER} session={SESSION}")
     if USE_GATEWAY:
