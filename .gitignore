@@ -1,0 +1,29 @@
+# Local configuration, credentials and runtime state
+.env
+.env.*
+!.env.example
+/state/
+/models/
+/speech-home/
+/recordings/
+/photos/
+/faces/
+bridge-token
+*.sid
+*.deadline.json
+*.log
+*.wav
+*.gguf
+*.db
+*.db-*
+*.pem
+*.key
+
+# Development files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+/build/
+/dist/
