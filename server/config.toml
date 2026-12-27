@@ -1,0 +1,130 @@
+# session-server の設定。値はこのファイルか、環境変数 IRODORI_TALK_<節>_<項目>（例: IRODORI_TALK_SERVER_PORT=8766）で変える。
+# 相対パスはリポジトリのルート基準。
+
+[server]
+host = "127.0.0.1"
+port = 8765
+tls_cert = ""                 # 空なら HTTP で待ち受ける (localhost か Tailscale Serve の背後で使う)
+tls_key = ""
+frontend = "frontend"
+allowed_origins = []          # 別オリジンのページから接続する場合だけ列挙する
+resume_sec = 120              # 通信が切れてから会話を保持する秒数
+log = "state/session.jsonl"   # 判定と所要時間の記録 (空で無効)
+log_text = false              # 発話内容も記録する
+
+# 会話の記録。声と話した内容がそのまま残るので、調べたいときだけ使う。
+[record]
+dir = ""                      # 保存先。空なら記録しない
+max_gb = 10.0                 # 超えたら古い会話から消す (接続1時間で約0.3GB)
+
+[model]
+gguf = "models/gemma-4-E4B-it/gemma-4-E4B-it-Q4_0.gguf"
+mmproj = "models/gemma-4-E4B-it/mmproj-gemma-4-E4B-it-BF16.gguf"
+shim = ""                     # libduplex.so / duplex.dll
+llama_dir = ""                # llama.cpp と ggml バックエンドのあるフォルダ
+n_ctx = 12288                 # 会話用と割り込み監視用の2本で折半される
+n_gpu_layers = 99
+temperature = 0.35
+top_k = 24
+max_tokens = 320
+
+# 名前はWebページとアプリの表示にも使われる。自分用の名前や人格は、--config で指定する別の TOML に書く。
+[persona]
+name = "Hermes"
+prompt = ""                   # 人格の説明。空なら prompts/persona.txt。{name} は名前に置き換わる
+prompts = "server/prompts"
+recall_hours = 24.0           # この時間内に話したことを、次の会話でも覚えている。サーバーを止めると忘れる (0で無効)
+drop_closers = true           # 会話の途中で付け足される「何かお困りのことは…」のような用件伺いを声に出さない
+faces = ""                    # 表情の絵 (neutral.jpg など10枚) のフォルダー。空なら水の玉のまま
+face_neutral = 4.0            # 大きいほど、はっきりした感情のときだけ表情を変える
+
+[audio]
+mic_target_rms = 0.075        # 小さい声をモデルへ渡す前にここまで持ち上げる
+mic_max_gain = 6.0
+vad_rms = 0.010
+barge_in_rms = 0.018          # 自分が話している間の、割り込みとみなす音量
+
+# 判定の単位は1フレーム=80ms
+[turn]
+probe_frames = 3              # 240ms ごとに判定
+speak_prob = 0.75             # P(S) がこれ以上なら短い無音で話し始める
+speak_silence = 2
+speak_margin = 0.25           # P(S)-P(W) の下限
+speak_prob_paused = 0.52      # もう少し長い無音があるときの緩い条件
+speak_silence_paused = 3
+speak_margin_paused = 0.12
+speak_silence_long = 8        # ここまで黙ったら、P(S)+P(B) が高めなら話す
+short_turn_frames = 15        # これより短い発話では無音を 2 フレーム長く待つ
+noise_prob = 0.1              # 物音かもしれない確率 P(I) がこれ以上なら、文字起こしに言葉があるときだけ返答する (ASRが必要)
+commit_silence = 20           # 判定が出なくてもここで返答する
+text_silence = 5              # この無音で文字起こしし、言葉の終わり方でも話し終わりを判断する (0で無効。ASRが必要)
+text_silence_weak = 8         # 「です」「ました」など、続くこともある終わり方のとき
+resume_voiced = 3             # 返答の準備中にこれだけ声が続いたら、発話の続きとして聞き直す
+draft = false                 # 話し終わりそうなときに最初の節を先に作る。判定が遅れるので、GPUに余裕がある場合だけ
+draft_silence = 3
+
+[backchannel]
+enabled = true
+gain = 0.72
+cooldown = 62                 # 相槌どうしの間隔 (約5秒)
+prob = 0.55
+delta_min = -3.8
+spike_min = 1.6
+
+[overlap]
+start_voiced = 3
+interrupt_prob = 0.20         # 1-P(C) がこれ以上なら H/Y/T に従う
+early_ms = 800                # 話し始めてからこの間に重なった声は、相槌でなく発話の続きとみなす
+early_voiced = 5              # そのとき、譲るまでに必要な声の長さ
+hold_voiced = 10              # 「待つ」と判定した声がこれだけ続いたら譲る
+long_voiced = 15              # 相槌と判定していても、これだけ続いたら譲る (約1.2秒)
+resume_silence = 8            # 一時停止から再開するまでの無音
+
+[tts]
+url = "http://127.0.0.1:7860"
+voice = "sample_voice"
+speed = 1.3                   # 上げると、合成する長さの見積もりが縮み、語尾が途切れやすくなる
+seed = 3203
+style = "[casual, conversational]"  # 感情を付けないときの読み方
+emotion = true                # 文の内容に合わせて、声にも感情を付ける (読み方は [voice_style])
+emotion_within = 1.0          # 最初の一文は、相手が話し終えてからこの秒数以内のときだけ感情を選ぶ。過ぎていたら早く答える
+pause_sentence = 0.35         # 文と文の間 (秒)
+pause_comma = 0.04
+# spawn を指定すると、このサーバーが speech.cpp を起動・終了する
+spawn = ""                    # speech の実行ファイル
+model = "irodori-tts-v5-pdd2"
+codec_decoder = "w384-48k"
+ref_wav = ""                  # 参照音声。voice_file が無いときに一度だけ変換する
+voice_file = ""
+
+# 感情ごとの読み方の指示。空にすると、その感情では普段どおりに読む
+[voice_style]
+happy = "嬉しそうに明るく"
+laugh = "楽しそうに笑いながら"
+shy = "少し照れて小さめの声で"
+surprised = "驚いて"
+sad = "少し沈んだ声で"
+angry = "少しむっとして"
+thinking = "考えながらゆっくり"
+troubled = "困ったように"
+sleepy = "眠そうにゆっくり"
+
+[asr]
+model_dir = ""                # SenseVoice (sherpa-onnx)。空なら文字起こしとレスキューを行わない
+threads = 2
+rescue = true                 # 委譲の出し損ねを文字起こしから補う
+
+[hermes]
+mode = "bridge"               # bridge / dummy (配線確認) / off
+url = "http://127.0.0.1:8790"
+token_file = "state/bridge-token"
+timeout = 290
+card = true                   # 表や一覧があるとき、画面に出すカードも書いてもらう
+reassure_sec = 12             # 回答がこれだけ来なければ、一度だけ声をかける (0で無効)
+
+# 写真は次に話しかけたときに、その言葉と一緒に Hermes へ渡す。
+[photo]
+max_mb = 8.0                  # これより大きい写真は受け取らない
+dir = "state/photos"          # 受け取った画像の保存先。添付したかどうかは問わない
+max_gb = 1.0                  # 10億バイト単位。超えたら古い写真から削除
+keep_days = 30                # 写真そのものを残す日数。添付待ちにはタイマーを設けない
