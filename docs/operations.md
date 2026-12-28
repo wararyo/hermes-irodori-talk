@@ -1,6 +1,6 @@
 # 導入・運用
 
-公開前の検証用手順です。一般向け導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で確認した版と完全な 40 桁のコミット SHA が必要です。`main` をそのまま実行しないでください。開始前に [対応環境](compatibility.md) を確認します。
+この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は送信前に停止します。 以下は配布候補を検証するための手順です。一般向け導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で確認した版と完全な 40 桁のコミット SHA が必要です。`main` をそのまま実行しないでください。開始前に [対応環境](compatibility.md) を確認します。
 
 ## 導入スキルだけを先に読む
 
@@ -103,7 +103,7 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-mode
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 ```
 
-SenseVoice を使う場合だけ `--install-python` と `--download-models` の行、それに最後の `--check` に `--with-asr` を付けます。サイズの内訳、再開方法、ビルドに必要なコマンドは [上流の準備手順](upstream.md) にあります。セットアップは Gateway、録音、プラグイン有効化、待受を変更しません。`--check` が `0` でも、ドライバー、音声合成、委譲の成功は別に確認します。
+SenseVoice を使う場合だけ `--install-python` と `--download-models` の行、それに最後の `--check` に `--with-asr` を付けます。サイズの内訳、再開方法、ビルドに必要なコマンドは [上流の準備手順](upstream.md) にあります。セットアップは Gateway、録音、プラグイン有効化、待受を変更しません。`--check` が `0` でも、ドライバーと音声合成の動作は別に確認します。
 
 ## 有効化と起動
 
@@ -145,7 +145,7 @@ curl --disable -fsS http://127.0.0.1:18765/api/info
 
 `plugins config` は対話端末では設定エディターなので、診断だけなら値を変えずに閉じます。`http_port` を変えたときは URL に反映し、3 ポートには別々の空きポートを選びます。`/healthz` の `{"status":"ok"}` と `/api/info` の `protocol: 2` は音声サーバーの確認で、委譲先の接続と実通話の証拠ではありません。ログは `STATE/{speech,bridge,server}.stderr.log` と `STATE/bridge.log` も対象です。`voice_runtime_not_ready`、ポート競合、状態ディレクトリのロック、render ノードの権限、資材の不足を切り分けてください。同じ `STATE` への並行起動や準備はしません。診断のためにトークン、認証設定、録音、写真、会話ログを送らないでください。
 
-実通話を試すときは、録音をオフにしたまま、ブラウザでマイクを許可して短く挨拶します。返答の途中で言い直し、音声が止まって聞き直すことを確かめます。委譲先を承認済みの場合は、個人情報を含まない読み取りだけの依頼を別に試します。画面が開いたこと、声が返ったこと、Hermes から結果が返ったことは分けて記録してください。
+実通話を試すときは、録音をオフにしたまま、ブラウザでマイクを許可して短く挨拶します。返答の途中で言い直し、音声が止まって聞き直すことを確かめます。この開発版では Hermes に依頼を送信しません。画面が開いたことと、声が返ったことは分けて記録してください。
 
 ## 名前・声・アバター
 
