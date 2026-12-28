@@ -1,6 +1,8 @@
 import os
+import shutil
 import tempfile
 import unittest
+from pathlib import Path
 
 from server.config import load, load_prompts
 from server.rescue import accepts, needs_rescue, offers_more
@@ -186,6 +188,26 @@ class Text(unittest.TestCase):
             prompts = load_prompts(load(path, env={}).persona)
         self.assertEqual(prompts["persona"], "あなたはあおいです。")
         self.assertIn("ask_hermes", prompts["delegate"])
+
+    def test_delegate_rule_survives_default_custom_and_legacy_personas(self):
+        rule = "質問や依頼は自分で説明せず、決まった形式で ask_hermes に渡してください。"
+        for persona in ("", "あなたは{name}です。", f"あなたは{{name}}です。{rule}",
+                        f"あなたは{{name}}です。\n{rule}\n"):
+            with self.subTest(persona=persona):
+                prompts = load_prompts(load(env={"IRODORI_TALK_PERSONA_PROMPT": persona}).persona)
+                if persona:
+                    self.assertEqual(prompts["persona"], "あなたはHermes Irodori Talkです。")
+                # Brain appends delegate only when the tool is available.
+                self.assertNotIn(rule, prompts["persona"])
+                self.assertEqual(prompts["delegate"].count(rule), 1)
+
+    def test_delegate_rule_does_not_depend_on_the_bundled_template(self):
+        cfg = load(env={})
+        with tempfile.TemporaryDirectory() as d:
+            cfg.persona.prompts = str(shutil.copytree(cfg.persona.prompts, Path(d) / "prompts"))
+            (Path(cfg.persona.prompts) / "delegate.txt").write_text("個別のツール指示", encoding="utf-8")
+            self.assertEqual(load_prompts(cfg.persona)["delegate"],
+                             "質問や依頼は自分で説明せず、決まった形式で ask_hermes に渡してください。\n\n個別のツール指示")
 
     def test_config_env(self):
         cfg = load(env={"IRODORI_TALK_SERVER_PORT": "9000", "IRODORI_TALK_ASR_RESCUE": "0", "IRODORI_TALK_TTS_SPEED": "1.1"})

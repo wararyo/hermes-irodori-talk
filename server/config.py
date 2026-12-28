@@ -9,6 +9,8 @@ except ImportError:  # Python 3.10
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
+# 人格の設定例に載せていた一文。委譲が有効なときだけ使う delegate に固定する。
+DELEGATE_RULE = "質問や依頼は自分で説明せず、決まった形式で ask_hermes に渡してください。"
 _PATHS = {("server", "tls_cert"), ("server", "tls_key"), ("server", "frontend"), ("server", "log"), ("record", "dir"), ("photo", "dir"), ("model", "gguf"),
           ("model", "mmproj"), ("model", "shim"), ("model", "llama_dir"), ("persona", "prompts"), ("persona", "faces"), ("tts", "ref_wav"),
           ("tts", "voice_file"), ("asr", "model_dir"), ("hermes", "token_file")}
@@ -45,5 +47,6 @@ def load(path=None, env=os.environ):
 
 def load_prompts(persona):
     texts = {n: (Path(persona.prompts) / f"{n}.txt").read_text(encoding="utf-8") for n in ("persona", "turn", "delegate", "overlap", "face", "photo", "waiting")}
-    texts["persona"] = persona.prompt.strip() or texts["persona"]
+    texts["persona"] = (persona.prompt.strip() or texts["persona"]).replace(DELEGATE_RULE, "")
+    texts["delegate"] = DELEGATE_RULE + "\n\n" + texts["delegate"].replace(DELEGATE_RULE, "").strip()
     return {n: t.strip().replace("{name}", persona.name) for n, t in texts.items()}
