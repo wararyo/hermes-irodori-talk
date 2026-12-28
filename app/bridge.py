@@ -2,9 +2,8 @@
 
 - 既定ではループバック (127.0.0.1:8790) のみで待ち受ける。
 - X-Bridge-Token ヘッダで認証する (トークンは bridge-token ファイル)。
-- 受けた質問を、Hermes へのつなぎっぱなしの接続 (_Gateway) で指定モデルに投げる。
-  つながらないとき、手動モードでは `hermes chat` に切り替える。管理モードでは `hermes gateway attach` で宛先を調べ直し、
-  それでもつながらず、設定で許可されているときだけ `hermes chat` を使う。
+- 音声からの委譲は、Gateway が依頼の実行まで強制する承認ポリシーを確認できる場合だけ許可する。
+  現行 Gateway にその仕組みがないため、送信前に断る。`hermes chat` への切り替えも行わない。
   セッションの作成元は既定で `oneshot` (cli だと、答えるたびに Hermes Mobile へ通知が飛ぶ)。
   承認など「人手が必要」な終了 (exit 3) は専用文面で返す。
 - 同時実行は1件に直列化する。
@@ -79,6 +78,7 @@ APPROVAL_TEXT = (
 
 
 NO_GATEWAY_TEXT = "今は Hermes Gateway に依頼を渡せません。少し待ってから、もう一度お願いします。"
+VOICE_POLICY_TEXT = "音声では承認の安全を確認できないため、依頼を送っていません。チャットからお願いします。"
 
 # 区切りの文字列は server/cards.py が読み取る。変えるときは両方をそろえること。
 CARD_TEXT = (
@@ -150,7 +150,11 @@ class _ApprovalNeeded(Exception):
 
 
 class _Failed(Exception):
-    """依頼の実行が始まった後の失敗。二重に実行しないよう、やり直さない。"""
+    """依頼を別の経路やセッションでやり直さない失敗。"""
+
+
+class _VoicePolicyUnavailable(_Failed):
+    """送信前の承認ポリシー拒否。ほかの接続・セッション・CLI でやり直さない。"""
 
 
 class _TimedOut(_Failed):
@@ -428,7 +432,7 @@ def _managed_gateway_target(env, protocol):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         # Even malformed peer replies may contain tickets. Don't expose their contents.
         raise ConnectionError("managed Gateway unavailable") from None
-    return urlsplit(f"ws://{origin.netloc}/api/ws"), [protocol, "hermes-gateway-ticket." + ticket]
+    return urlsplit(f"ws://{origin.netloc}/api/ws"), [protocol, "hermes-gateway-ticket." + ticket], home
 
 
 class _Gateway:
@@ -443,8 +447,9 @@ class _Gateway:
     def __init__(self, env, attach=not MANAGED):
         if NATIVE_MANAGED and attach:
             raise ConnectionError("native bridge requires its owning Gateway")
+        self.profile_home = None  # attach returns no authenticated profile identity
         if not attach:
-            url, offered = _managed_gateway_target(env, self.PROTOCOL)
+            url, offered, self.profile_home = _managed_gateway_target(env, self.PROTOCOL)
         else:
             done = subprocess.run([HERMES_BIN, "gateway", "attach"], capture_output=True, text=True, timeout=30, env=env)
             try:
@@ -478,7 +483,8 @@ class _Gateway:
         if NATIVE_MANAGED:
             try:
                 info = self.call("runtime.describe")
-                if "durable-admission-v1" not in info.get("capabilities", ()):
+                capabilities = info.get("capabilities")
+                if not isinstance(capabilities, list) or "durable-admission-v1" not in capabilities:
                     raise ConnectionError("Gateway does not support explicit voice admission")
             except Exception:
                 self.close()
@@ -612,8 +618,8 @@ def _keep_connected():
             gw.closed.wait()
             _down_since = time.monotonic()
             _log("gateway: disconnected")
-        except Exception as exc:
-            message = "gateway: waiting for managed owner" if MANAGED else f"gateway: not available, using hermes chat ({exc})"
+        except Exception:
+            message = "gateway: waiting for managed owner" if MANAGED else "gateway: attach unavailable"
             if message != last:
                 _log(message)
             last = message
@@ -689,6 +695,39 @@ def _follow(events, control, emit, deep, limit, lead):
 
 
 # ---- つなぎっぱなしの接続で実行する ----
+def _require_voice_policy(gw):
+    """Refuse unless the owning Gateway enforces no automatic approval for this admission.
+
+    See https://hermes-agent.nousresearch.com/docs/user-guide/security#approval-modes.
+    In the inspected Gateway (4f198968), session_controls.py accepts finite but no approval
+    precondition. config.get reports a snapshot; approval/context.py reads live settings at
+    tool execution, and approval/gate.py also honours process and session YOLO. A manual/deny
+    read does not bind these decisions to a queued turn. Do not substitute a file read,
+    environment check or durable-admission capability for an execution guarantee. Until the
+    owner can enforce this per admission, all bridge delegation is refused; text clients are unchanged.
+    """
+    if gw is None or gw.profile_home is None:
+        raise _VoicePolicyUnavailable("voice execution requires an authenticated Gateway profile")
+    try:
+        if gw.call("config.get", key="profile")["home"] != str(gw.profile_home):
+            raise ValueError("profile mismatch")
+        config = gw.call("config.get", key="full")["config"]
+        approvals = config.get("approvals", {})
+        if not isinstance(approvals, dict):
+            raise ValueError("invalid approvals")
+        finite = approvals.get("single_query_mode", "deny")
+        if finite != "deny":  # includes approve and its aliases; unknown values aren't trusted
+            raise _VoicePolicyUnavailable("Gateway profile single-query policy is not deny")
+        mode = gw.call("config.get", key="approvals.mode")["value"]
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError, AttributeError):
+        raise _VoicePolicyUnavailable("could not verify Gateway profile approval settings") from None
+    if mode != "manual" or approvals.get("mode", "manual") != "manual":
+        raise _VoicePolicyUnavailable("Gateway live approval mode is not manual")
+    # These reads are diagnostic, not an authorization. There is no supported wire field
+    # to bind a no-auto-approval decision to both the admission and its later tool calls.
+    raise _VoicePolicyUnavailable("Gateway has no admission-scoped approval fence")
+
+
 def _open_session(gw, sid):
     """会話につなぐ。会話を作ったときと設定が違えば断る (hermes chat も同じ理由で断り、会話を作り直す)。"""
     if gw.session and gw.session[0] == sid:
@@ -725,6 +764,7 @@ def _run_gateway(gw, sid, text, emit, deep, limit, photo=None, *, source=None):
     """依頼を1つ実行して答えを返す。受け付けられなかったときだけ _Unavailable。"""
     raw, events = queue.Queue(), queue.Queue()
     with _lock:
+        _require_voice_policy(gw)  # Before the session operation, attachment upload or deadline write.
         try:
             target = _managed_session(gw, source) if MANAGED and source else _open_session(gw, sid)
         except (OSError, RuntimeError, KeyError) as exc:
@@ -747,7 +787,7 @@ def _run_gateway(gw, sid, text, emit, deep, limit, photo=None, *, source=None):
         gw.listener = raw
         _write_deadline(_read_sid() or sid, target, deep, limit)  # 仕上げの依頼では最初のツールから断るので、送る前に書く
         try:
-            # finite: hermes chat -q と同じ印。承認が要る危険なコマンドは、AIの判断に任せず必ず止まる
+            # finite: hermes chat -q と同じ印。これ自体は承認を拒否する指示ではない。
             receipt = gw.call("prompt.submit", session_id=target, input_id=uuid.uuid4().hex, text=text,
                               finite=True, **attachments)
             admission = receipt.get("admission_id") if isinstance(receipt, dict) else None
@@ -933,6 +973,7 @@ def _run_hermes(extra_args, wrapped, source=None, emit=None, sid=None, deep=Fals
             _log(f"gateway: {exc}; using hermes chat")
     if photo:
         raise _NoPhoto("no session yet" if gw else "gateway: not connected")
+    _require_voice_policy(None)  # CLI fallback cannot bind a policy to the Gateway admission.
     env = _env()
     cmd = [
         HERMES_BIN, "chat", *extra_args,
@@ -985,6 +1026,14 @@ def _finish(sid, emit, deep, chat=False):
 
 def ask_hermes(request, emit=None, card=False, deep=False, photo=None):
     """photo は base64 の画像。emit があるときだけ渡せる。"""
+    try:
+        return _ask_hermes(request, emit, card, deep, photo)
+    except _VoicePolicyUnavailable as exc:
+        _log(f"voice delegation refused: {exc}")
+        return VOICE_POLICY_TEXT
+
+
+def _ask_hermes(request, emit, card, deep, photo):
     wrapped = (
         "音声会話で受けた依頼です。返答はそのまま読み上げます。"
         "結論から、300字以内を目安に、自然な話し言葉で答えてください。"

@@ -73,6 +73,8 @@ class ChatTest(unittest.TestCase):
         self.b = load_bridge(self.dir.name)
         self.b._write_sid("s1")
         self.runs, self.sent, self.events, self.gone, self.after = [], [], [], False, None
+        # Exercise the transport independently of the production admission guard.
+        self.b._require_voice_policy = lambda _: None
         popen, test = self.b.subprocess.Popen, self
 
         def start(cmd, **kw):
@@ -209,6 +211,8 @@ class FakeHermes:
     def __init__(self):
         self.calls, self.scripts, self.refuse, self.made, self.sockets = [], [], {}, None, []
         self.explicit_attachments = self.bad_receipt = False
+        self.config = {}
+        self.drop_before_receipt = False
         self.loop, ready = asyncio.new_event_loop(), threading.Event()
 
         async def start():
@@ -269,6 +273,8 @@ class FakeHermes:
             if q["method"] == "runtime.describe":
                 described = True
                 result = {"capabilities": ["durable-admission-v1"]}
+            elif q["method"] == "config.get":
+                result = self.config[q["params"]["key"]]
             elif q["method"] == "image.attach_bytes" and self.explicit_attachments:
                 if not described:
                     await ws.send_json({"id": q["id"], "error": {"message": "runtime not described"}})
@@ -281,6 +287,9 @@ class FakeHermes:
                 result = {"session_id": "live1", "running": True, "execution_generation": 7, "info": {"launch_request": made}, "messages": ["あ" * 70000]}
             else:
                 result = {"status": "queued"} if self.bad_receipt else {"admission_id": "a1", "status": "queued"}
+            if q["method"] == "prompt.submit" and self.drop_before_receipt:
+                await ws.close()
+                break
             await ws.send_json({"id": q["id"], "result": result})
             if q["method"] == "prompt.submit":
                 tasks.append(asyncio.create_task(self.play(ws, self.scripts.pop(0))))
@@ -290,8 +299,7 @@ class FakeHermes:
         return ws
 
 
-@unittest.skipUnless(sys.platform == "linux", "managed attach uses Linux peer credentials")
-class ManagedGatewayTest(unittest.TestCase):
+class ManagedGatewayFixture:
     def setUp(self):
         self.contexts = ExitStack()
         self.addCleanup(self.contexts.close)
@@ -336,6 +344,13 @@ class ManagedGatewayTest(unittest.TestCase):
         self.control()
         gw = self.b._gateway = self.b._Gateway(dict(os.environ))
         self.addCleanup(gw.close)
+
+
+@unittest.skipUnless(sys.platform == "linux", "managed attach uses Linux peer credentials")
+class ManagedGatewayTest(ManagedGatewayFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.b._require_voice_policy = lambda _: None
 
     def test_creates_and_reuses_session_without_any_hermes_child(self):
         self.connect()
@@ -507,6 +522,24 @@ class ManagedGatewayTest(unittest.TestCase):
         self.assertEqual([m for m, _ in self.hermes.calls].count("prompt.submit"), 1)
         self.assertFalse(self.b._DEADLINE_FILE.exists())
 
+    def test_native_does_not_resend_when_connection_drops_before_receipt(self):
+        self.b.NATIVE_MANAGED = self.b.CLI_FALLBACK = True
+        self.hermes.explicit_attachments = self.hermes.drop_before_receipt = True
+        self.connect()
+        with self.assertRaises(self.b._Failed):
+            self.b.ask_hermes("調べて", emit=self.events.append, photo="anBn")
+        self.assertEqual([m for m, _ in self.hermes.calls], [
+            "runtime.describe", "session.create", "image.attach_bytes", "prompt.submit"])
+        self.assertFalse(self.b._DEADLINE_FILE.exists())
+
+    def test_native_approval_request_only_interrupts(self):
+        self.b.NATIVE_MANAGED = True
+        self.connect()
+        self.hermes.scripts = [[(0, ev("approval.request"))]]
+        self.assertEqual(self.b.ask_hermes("調べて", emit=self.events.append), self.b.APPROVAL_TEXT)
+        self.assertEqual([m for m, _ in self.hermes.calls], [
+            "runtime.describe", "session.create", "prompt.submit", "session.interrupt"])
+
     def test_managed_http_requires_readable_private_token(self):
         server = self.b.ThreadingHTTPServer(("127.0.0.1", 0), self.b.Handler)
         self.addCleanup(server.server_close)
@@ -669,6 +702,7 @@ class GatewayTest(unittest.TestCase):
         self.hermes = FakeHermes()
         self.addCleanup(self.hermes.stop)
         self.events, self.gone, self.chats = [], False, []
+        self.b._require_voice_policy = lambda _: None
         info = {"url": f"ws://127.0.0.1:{self.hermes.port}/api/ws", "protocols": ["hermes-gateway-v1", "hermes-gateway-ticket.x"]}
         done = mock.Mock(stdout=json.dumps(info), stderr="")
 
@@ -703,7 +737,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.methods(), ["session.resume", "prompt.submit", "prompt.submit"])
         self.assertIn({"type": "end"}, self.events)
 
-    def test_dangerous_commands_stay_blocked(self):
+    def test_voice_transport_marks_single_query(self):
         self.ask([(0, complete("はい"))])
         self.assertIs(self.hermes.calls[-1][1]["finite"], True)
 
