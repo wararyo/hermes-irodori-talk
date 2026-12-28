@@ -12,7 +12,7 @@
 
 ## 固定版の選び方
 
-[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に公開された対象版と、検証済みの完全な **40 桁のコミット SHA** の両方を確認して、スキル、プラグイン、ランタイム資材の一覧を同じコミットに揃えます。タグ名・ブランチの先端・短縮 SHA をインストーラーの `--ref` に指定しません。開発用 `main` に 40 桁の SHA があっても、検証済みの配布版ではありません。リリースがない間は一般向け導入を案内しません。
+公開リポジトリは **SHA-256** 形式で、コミット ID は 64 桁です。検証に使った Hermes ビルドの `plugins install --ref` は 40 桁の SHA-1 のみ受け付けるため、この開発版はその方法では導入できません。ID を切り詰めたり、タグ名やブランチで代用したりしません。[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に対象版と検証済みの固定版導入方法が揃うまで、一般向け導入は案内しません。
 
 ## Android は別工程
 
