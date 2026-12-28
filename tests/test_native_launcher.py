@@ -1,7 +1,9 @@
 import asyncio
 import http.client
 import http.server
+import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -11,6 +13,8 @@ import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).with_name('fixtures') / 'native_child.py'
@@ -118,15 +122,92 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.pid('server') not in (None, old) and supervisor.state == 'ready')
 
     async def test_owner_sigkill_stops_all_roles(self):
-        owner = subprocess.Popen([sys.executable, str(FIXTURE), 'owner', str(self.state), 'ignore-term',
+        owner = subprocess.Popen([sys.executable, str(FIXTURE), 'owner', str(self.state), 'orphan',
                                   *map(str, self.ports)], cwd=ROOT)
         self.addCleanup(lambda: (owner.kill(), owner.wait(3)) if owner.poll() is None else owner.wait())
         await self.until(lambda: (self.state / 'ready').exists())
         children = [self.pid(role) for role in ('speech', 'bridge', 'server')]
+        grandchild = self.watch_pid(self.pid('grandchild'))
         self.assertTrue(all(map(self.running, children)))
         owner.kill()
         owner.wait(3)
         await self.until(lambda: not any(map(self.running, children)), 4)
+        self.assertTrue(await asyncio.to_thread(grandchild.poll, 1800), 'stubborn grandchild survived owner death')
+
+    def watch_pid(self, pid):
+        fd = os.pidfd_open(pid)
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        self.addCleanup(os.close, fd)
+        def cleanup():
+            if not poll.poll(0):
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+        self.addCleanup(cleanup)
+        return poll
+
+    async def test_shutdown_reaps_stubborn_descendant_after_direct_child_dies(self):
+        foreign = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)
+        self.addCleanup(lambda: (foreign.kill(), foreign.wait(3)) if foreign.poll() is None else foreign.wait())
+        supervisor = self.supervisor('orphan')
+        self.addAsyncCleanup(supervisor.stop)
+        supervisor.start()
+        await self.until(lambda: supervisor.state == 'ready')
+        grandchild = self.watch_pid(self.pid('grandchild'))
+        before = time.monotonic()
+        await supervisor.stop()
+        self.assertLess(time.monotonic() - before, 1.7)
+        self.assertIsNone(foreign.poll())
+        self.assertTrue(grandchild.poll(0), 'direct child died but its descendant survived stop')
+
+    async def test_real_bridge_without_gateway_is_degraded_without_restart(self):
+        supervisor = self.supervisor('bridge-detached')
+        supervisor.startup_grace = supervisor.failure_grace = .4
+        self.addAsyncCleanup(supervisor.stop)
+        supervisor.start()
+        await self.until(lambda: supervisor.state in ('ready', 'degraded'))
+        self.assertEqual(supervisor.state, 'degraded')
+        current = self.pid('server')
+        await asyncio.sleep(1.05)
+        self.assertEqual(supervisor.state, 'degraded')
+        self.assertEqual(self.pid('server'), current)
+
+    async def test_config_edit_cannot_disable_deadline_for_existing_launch(self):
+        import hermes_plugin
+        from hermes_plugin.runtime import RuntimeLayout
+
+        class FakeBase:
+            def __init__(self, config, _platform):
+                self.config = config
+            def _mark_connected(self):
+                pass
+            def _mark_disconnected(self):
+                pass
+
+        profile = {'runtime_enabled': True}
+        ctx = mock.Mock(get_config=profile.get, state=SimpleNamespace(data_dir=self.state, profile_home=self.state))
+        hermes_plugin.register(ctx)
+        hook = ctx.register_hook.call_args.args[1]
+        modules = {'gateway.config': SimpleNamespace(Platform=str),
+                   'gateway.platforms.base': SimpleNamespace(BasePlatformAdapter=FakeBase, SendResult=SimpleNamespace)}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(RuntimeLayout, 'validate'):
+            adapter = ctx.register_platform.call_args.kwargs['adapter_factory'](SimpleNamespace(enabled=True))
+            from hermes_plugin import adapter as adapter_module
+            with mock.patch.object(adapter_module, 'Supervisor', return_value=self.supervisor()):
+                self.addAsyncCleanup(adapter.disconnect)
+                self.assertTrue(await adapter.connect())
+                await self.until(lambda: adapter.state == 'ready')
+        path = self.state / 'irodori-talk.deadline.json'
+        path.write_text(json.dumps({'sid': 'live', 'wrap_at': time.time() - 1, 'expires_at': time.time() + 60}))
+        self.assertEqual(hook(session_id='live')['action'], 'block')
+        profile.update(runtime_enabled=False, state_dir=str(self.state / 'wrong'))
+        self.assertEqual(adapter.state, 'ready')
+        self.assertEqual((hook(session_id='live') or {}).get('action'), 'block')
+        self.assertIsNone(hook(session_id='text-only'))
+        path.unlink()
+        self.assertIsNone(hook(session_id='live'))
+        await adapter.disconnect()
+        path.write_text(json.dumps({'sid': 'live', 'wrap_at': time.time() - 1, 'expires_at': time.time() + 60}))
+        self.assertIsNone(hook(session_id='live'))
 
     async def test_real_bridge_uses_the_reserved_listener(self):
         with socket.socket() as listener:

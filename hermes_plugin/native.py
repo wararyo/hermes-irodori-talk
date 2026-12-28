@@ -6,6 +6,7 @@ import errno
 import fcntl
 import hmac
 import http.client
+import json
 import os
 import secrets
 import select
@@ -21,13 +22,14 @@ from pathlib import Path
 
 from .runtime import GGUF, MMPROJ, SPEECH_MODEL, RuntimeLayout
 from .settings import ROOT, ConfigError, load_settings
-from .supervisor import CONFIG_EXIT, OWNER_FD
+from .supervisor import CONFIG_EXIT, OWNER_FD, Health
 
 HOST = "127.0.0.1"
 ROLES = ("speech", "bridge", "server")
 DIAGNOSTICS = frozenset({"state directory is locked", "configured loopback port is occupied",
                          "invalid bridge token file", "required native runtime files are unavailable",
                          "native child could not start; see the role log", "could not initialize native runtime",
+                         "native descendants did not exit within the shutdown budget",
                          *(f"{role} exited; see {role}.stderr.log" for role in ROLES)})
 
 
@@ -53,7 +55,7 @@ def make_roles(env):
     options = load_settings({"state_dir": str(state), "model_dir": str(models), "voice_sample": voice,
                              **{key + "_port": value for key, value in ports.items()}}.get, state)
     layout = RuntimeLayout(options)
-    layout.validate()
+    asr = layout.validate()
     token = str(state / "bridge-token")
     child_base = {"LANG": "C.UTF-8", "HOME": str(state), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     # v0.20.0 は posix_spawnp で curl を探す。絶対パスで speech を実行し、PATH にはディレクトリを与えない。
@@ -69,6 +71,7 @@ def make_roles(env):
                   OWNER_FD, "IRODORI_TALK_CONFIG", "IRODORI_TALK_MANAGED", "IRODORI_TALK_MANAGED_HEALTH_KEY",
                   "IRODORI_TALK_LISTEN_FD", "IRODORI_TALK_NATIVE_MANAGED",
                   "IRODORI_TALK_HERMES_BIN", "IRODORI_TALK_HERMES_HOME",
+                  "IRODORI_TALK_ASR_MODEL_DIR",
               } and not k.startswith(("IRODORI_TALK_BRIDGE_", "IRODORI_TALK_LAUNCH_"))},
               "IRODORI_TALK_SERVER_HOST": HOST, "IRODORI_TALK_SERVER_PORT": str(ports["http"]),
               "IRODORI_TALK_SERVER_LOG": str(state / "session.jsonl"), "IRODORI_TALK_MANAGED_HEALTH_KEY": proof.hex(),
@@ -78,8 +81,7 @@ def make_roles(env):
               "IRODORI_TALK_TTS_URL": f"http://{HOST}:{ports['speech']}",
               "IRODORI_TALK_HERMES_URL": f"http://{HOST}:{ports['bridge']}", "IRODORI_TALK_HERMES_TOKEN_FILE": token,
               "IRODORI_TALK_PHOTO_DIR": str(state / "photos")}
-    asr = state / "models/sensevoice"
-    if all((asr / name).is_file() for name in ("model.int8.onnx", "tokens.txt")):
+    if asr is not None:
         server["IRODORI_TALK_ASR_MODEL_DIR"] = str(asr)
     if (state / "faces").is_dir():
         server["IRODORI_TALK_PERSONA_FACES"] = str(state / "faces")
@@ -132,9 +134,9 @@ class Owner:
         except BlockingIOError:
             return None
 
-    def answer(self, challenge, ready):
+    def answer(self, challenge, health):
         try:
-            self.channel.send(challenge + (b"\x01" if ready else b"\x00"))
+            self.channel.send(challenge + bytes((health,)))
         except BlockingIOError:
             pass  # 古い確認要求は次の試行を妨げない
         except OSError:
@@ -180,24 +182,35 @@ def _listening(pid, port):
 
 def _healthy(role, child):
     if child.poll() is not None or not _listening(child.pid, role.port):
-        return False
+        return Health.DOWN
+    health = Health.READY
     challenge = secrets.token_hex(16) if role.proof else ""
     connection = http.client.HTTPConnection(HOST, role.port, timeout=.3)
     try:
         connection.request("GET", role.path, headers={"X-Irodori-Talk-Health-Challenge": challenge} if challenge else {})
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
-                return False
+                return Health.DOWN
             if role.proof:
                 expected = hmac.digest(role.proof, challenge.encode("ascii"), "sha256").hex()
                 got = response.getheader("X-Irodori-Talk-Health-Proof", "")
                 if not hmac.compare_digest(expected.encode(), got.encode("latin-1")):
-                    return False
-    except (OSError, http.client.HTTPException):
-        return False
+                    return Health.DOWN
+            if role.name == "bridge":
+                body = response.read(4097)
+                if len(body) > 4096:
+                    return Health.DOWN
+                status = json.loads(body)
+                connected = status.get("gateway_connected") if isinstance(status, dict) else None
+                if connected is False:
+                    health = Health.GATEWAY_DETACHED
+                elif connected is not True:
+                    return Health.DOWN
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return Health.DOWN
     finally:
         connection.close()
-    return child.poll() is None and _listening(child.pid, role.port)
+    return health if child.poll() is None and _listening(child.pid, role.port) else Health.DOWN
 
 
 def _private_fd(path, flags):
@@ -251,22 +264,53 @@ def _spawn(role, state, listener):
         raise Conflict("native child could not start; see the role log") from None
 
 
+def _own_descendants():
+    # 専用の単一スレッドのランチャーだけを subreaper にする。Gateway の子は対象外。
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
+    # pidfd 非対応環境では起動前に失敗させる (signal 0 はシグナルを送らない)。
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    finally:
+        os.close(fd)
+
+
 def _shutdown(children):
-    # ランチャーだけが waitpid するので、poll() が None の直後の PGID はまだ他人に再利用されない。
-    def signal_live(sig):
-        for child in reversed(tuple(children.values())):
-            if child.poll() is None:
+    # 親を失った孫はカーネルがここへ移す。PGID は使わず、未回収の直下の子だけを扱う。
+    direct = {child.pid: child for child in children.values() if child.returncode is None}
+    sent = {}
+    term_until = time.monotonic() + .65
+    kill_until = term_until + .40
+    children_path = Path(f"/proc/self/task/{os.getpid()}/children")
+    while True:
+        for pid, child in tuple(direct.items()):
+            if child.poll() is not None:
+                del direct[pid]
+                sent.pop(pid, None)
+        pending = children_path.read_text().split()
+        if not pending:
+            return
+        now = time.monotonic()
+        sig = signal.SIGTERM if now < term_until else signal.SIGKILL
+        for pid in map(int, reversed(pending)):
+            if pid not in direct and os.waitpid(pid, os.WNOHANG)[0]:
+                sent.pop(pid, None)
+                continue
+            if sent.get(pid) != sig:
+                # Our waitpid is the only reaper: even a concurrently exiting child cannot
+                # have its PID recycled before pidfd_open. The signal itself uses the fd.
                 with suppress(ProcessLookupError):
-                    os.killpg(child.pid, sig)
-    signal_live(signal.SIGTERM)
-    end = time.monotonic() + .75
-    while time.monotonic() < end and any(child.poll() is None for child in children.values()):
-        time.sleep(.025)
-    signal_live(signal.SIGKILL)
-    end = time.monotonic() + .35
-    for child in children.values():
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(max(0, end - time.monotonic()))
+                    fd = os.pidfd_open(pid)
+                    try:
+                        signal.pidfd_send_signal(fd, sig)
+                    finally:
+                        os.close(fd)
+                sent[pid] = sig
+        if now >= kill_until:
+            raise Conflict("native descendants did not exit within the shutdown budget")
+        time.sleep(.01)
 
 
 def run(state, roles, channel):
@@ -276,6 +320,7 @@ def run(state, roles, channel):
     if not owner.poll():
         return 0
     try:
+        _own_descendants()
         with ExitStack() as stack:
             lock = stack.enter_context(os.fdopen(_private_fd(state / "native.lock", os.O_CREAT | os.O_RDWR), "rb"))
             try:
@@ -312,9 +357,20 @@ def run(state, roles, channel):
                             if not _listening(children["speech"].pid, speech.port):
                                 raise
                 if (challenge := owner.receive()) is not None:
-                    ready = len(children) == len(roles) and all(_healthy(role, children[role.name]) for role in roles)
+                    health = Health.DOWN
+                    if len(children) == len(roles):
+                        health = Health.READY
+                        for role in roles:
+                            if not owner.poll():
+                                return 0
+                            result = _healthy(role, children[role.name])
+                            if result is Health.DOWN:
+                                health = result
+                                break
+                            if result is Health.GATEWAY_DETACHED:
+                                health = result
                     if owner.poll():
-                        owner.answer(challenge, ready)
+                        owner.answer(challenge, health)
         return 0
     except Conflict as error:
         print(str(error), file=sys.stderr, flush=True)

@@ -54,6 +54,7 @@ class Response(io.BytesIO):
 
 class SetupTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
         from scripts import setup_runtime as setup
         self.setup = setup
         self.temp = tempfile.TemporaryDirectory()
@@ -77,6 +78,117 @@ class SetupTests(unittest.TestCase):
                 patch.object(self.setup.subprocess, 'run', side_effect=AssertionError('subprocess')):
             self.assertEqual(self.setup.main(['--state-dir', str(self.state / 'fresh'), '--check']), 1)
         self.assertFalse((self.state / 'fresh').exists())
+
+    def test_group_writable_state_is_rejected_by_check_and_apply(self):
+        from contextlib import redirect_stderr
+        self.state.chmod(0o770)
+        for flags in (['--check'], ['--apply', '--download-models']):
+            errors = io.StringIO()
+            with redirect_stderr(errors), patch.object(self.setup, 'download', side_effect=AssertionError('download')):
+                self.assertEqual(self.setup.main(['--state-dir', str(self.state), *flags]), 1)
+            self.assertIn('not writable by others', errors.getvalue())
+
+    def prepared_fixture(self, backend='vulkan', *, with_asr=False):
+        from hermes_plugin import runtime
+        from hermes_plugin.settings import load_settings
+        assets = self.setup.load_manifest()
+        for name in ('gemma', 'mmproj', 'irodori'):
+            pin = assets[name]
+            assets[name] = self.setup.Asset(name, pin.url, self.asset.size, self.asset.sha256, pin.path)
+            path = self.state / pin.path
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(self.data)
+        stage = self.state / 'stage'
+        stage.mkdir()
+        for marker, identity, files in [
+            (self.setup.NATIVE_MARKER, self.setup.native_identity(backend), self.setup.native_files(backend)),
+            (self.setup.SPEECH_MARKER, assets[f'speech_{backend}'].sha256, self.setup.installed_files(self.setup.SPEECH_FILES)),
+            (self.setup.ASR_MARKER, assets['sensevoice'].sha256, self.setup.installed_files(self.setup.ASR_FILES)),
+        ]:
+            for name, mode in files.items():
+                path = stage / name
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                path.write_bytes(self.data)
+                path.chmod(mode)
+            self.setup.publish(self.state, stage, marker, identity, files)
+        python = self.state / self.setup.PYTHON
+        python.parent.mkdir(mode=0o700, parents=True)
+        python.write_bytes(self.data)
+        python.chmod(0o755)
+        venv = python.parent.parent
+        (venv / 'pyvenv.cfg').write_text('include-system-site-packages = false\nversion = 3.12.0\n')
+        for name, pinned in self.setup.requirements(with_asr).items():
+            site = venv / 'lib/python3.12/site-packages'
+            meta = site / f'{name}-{pinned}.dist-info'
+            meta.mkdir(mode=0o700, parents=True)
+            (meta / 'METADATA').write_text(f'Name: {name}\nVersion: {pinned}\n')
+            (meta / 'RECORD').write_text(f'{meta.name}/METADATA,,\n{meta.name}/RECORD,,\n{name}.py,,\n')
+            (site / f'{name}.py').write_text('# fixture module\n')
+        self.enterContext(patch.object(self.setup, 'load_manifest', return_value=assets))
+        manifest = runtime.manifest_data()
+        manifest['artifact'] = {name: vars(pin) for name, pin in assets.items()}
+        self.enterContext(patch.object(runtime, 'manifest_data', return_value=manifest))
+        self.enterContext(patch.object(runtime, 'vulkan_loader_available', return_value=True))
+        self.enterContext(patch.object(runtime, 'render_devices', return_value=[Path('/dev/null')]))
+        # Use setup's normal apply and publication, but no venv imports/downloads/builds on fixture bytes.
+        with patch.object(self.setup, 'checked_run'):
+            flags = ['--state-dir', str(self.state), '--apply', '--backend', backend,
+                     '--build-native', '--download-runtime', '--download-models', '--install-python']
+            self.assertEqual(self.setup.main(flags + (['--with-asr'] if with_asr else [])), 0)
+        return runtime.RuntimeLayout(load_settings({}.get, self.state))
+
+    def test_prepared_vulkan_launch_checks_stat_not_model_contents(self):
+        layout = self.prepared_fixture()
+        model = layout.options.model_dir / 'gemma-4-E4B-it-Q4_0.gguf'
+        original = Path.open
+        def guard(path, *args, **kwargs):
+            if path.suffix == '.gguf':
+                self.fail('launch tried reading a GGUF')
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'open', guard):
+            layout.validate()
+            model.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, 'model'):
+                layout.validate()
+            model.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, 'model'):
+                layout.validate()
+
+    def test_cpu_preparation_and_missing_vulkan_prerequisites_are_rejected(self):
+        layout = self.prepared_fixture('cpu')
+        with self.assertRaisesRegex(ValueError, 'Vulkan'):
+            layout.validate()
+
+    def test_vulkan_permissions_and_both_library_layers_are_required(self):
+        from hermes_plugin import runtime
+        layout = self.prepared_fixture()
+        with patch.object(runtime, 'render_devices', return_value=[self.state / 'missing-device']):
+            with self.assertRaisesRegex(ValueError, 'render'):
+                layout.validate()
+        with patch.object(runtime, 'vulkan_loader_available', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'libvulkan'):
+                layout.validate()
+        (layout.lib / 'libggml-vulkan.so').unlink()
+        with self.assertRaisesRegex(ValueError, 'Vulkan'):
+            layout.validate()
+
+    def test_model_only_sensevoice_never_enables_asr(self):
+        from hermes_plugin import native, runtime
+        layout = self.prepared_fixture()
+        env = runtime.launcher_env(layout.options, self.state)
+        env['IRODORI_TALK_ASR_MODEL_DIR'] = '/ambient'
+        _, (_, _, server) = native.make_roles(env)
+        self.assertNotIn('IRODORI_TALK_ASR_MODEL_DIR', server.env)
+
+    def test_asr_needs_current_wheel_and_model(self):
+        from hermes_plugin import native, runtime
+        layout = self.prepared_fixture(with_asr=True)
+        env = runtime.launcher_env(layout.options, self.state)
+        asr = 'IRODORI_TALK_ASR_MODEL_DIR'
+        self.assertEqual(native.make_roles(env)[1][-1].env[asr], str(self.state / 'models/sensevoice'))
+        wheel_file = self.state / 'runtime/venv/lib/python3.12/site-packages/sherpa_onnx.py'
+        wheel_file.unlink()
+        self.assertNotIn(asr, native.make_roles(env)[1][-1].env)
 
     def test_models_apply_installs_only_approved_group_and_reuses_verified_files(self):
         assets = dict(self.setup.load_manifest())

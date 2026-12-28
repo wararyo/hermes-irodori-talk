@@ -4,7 +4,8 @@
 import argparse
 import bz2
 from contextlib import contextmanager, ExitStack
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, replace
 import errno
 import hashlib
 from http.client import HTTPException
@@ -27,20 +28,14 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / 'runtime/requirements-linux.txt'
-ASR = ROOT / 'runtime/requirements-sensevoice-linux.txt'
-MODEL_KEYS = ('gemma', 'mmproj', 'irodori')
-SPEECH_FILES = {'speech': ('runtime/bin/speech', 0o755),
-                'libspeech.so.4': ('runtime/bin/libspeech.so.4', 0o644)}
-SENSEVOICE_DIR = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'
-ASR_FILES = {f'{SENSEVOICE_DIR}/{name}': (f'models/sensevoice/{name}', 0o644)
-             for name in ('model.int8.onnx', 'tokens.txt')}
-CORE_LIBS = ('libduplex.so', 'libllama.so', 'libmtmd.so', 'libggml.so',
-             'libggml-base.so', 'libggml-cpu.so')
-NATIVE_MARKER = 'runtime/native.json'
-SPEECH_MARKER = 'runtime/speech.json'
-ASR_MARKER = 'models/sensevoice/install.json'
-PYTHON = 'runtime/venv/bin/python'
+if __package__ in (None, ''):  # Also support direct invocation with -I.
+    sys.path.insert(0, str(ROOT))
+from hermes_plugin import runtime as contract
+from hermes_plugin.runtime import (ASR, ASR_FILES, ASR_MARKER, CORE, MODEL_KEYS, NATIVE_MARKER, PYTHON,
+                                   SENSEVOICE_DIR, SPEECH_FILES, SPEECH_MARKER, access, library_path,
+                                   native_files, requirements)
+from hermes_plugin.settings import ConfigError
+
 BLOCK = 1024 * 1024
 SPEECH_UNPACKED = 128 * BLOCK
 ASR_UNPACKED = 384 * BLOCK
@@ -62,9 +57,7 @@ class Asset:
 
 
 def manifest_data():
-    import tomllib
-    with (ROOT / 'runtime/artifacts.toml').open('rb') as f:
-        return tomllib.load(f)
+    return contract.manifest_data()
 
 
 def load_manifest():
@@ -92,9 +85,10 @@ def lstat(path):
 
 
 def require_directory(path):
-    info = lstat(path)
-    if info is not None and not stat.S_ISDIR(info.st_mode):
-        raise SetupError(f'not a directory (symlinks disallowed): {path}')
+    try:
+        contract.require_owned_directory(path, missing_ok=True)
+    except ConfigError as exc:
+        raise SetupError(str(exc)) from None
 
 
 def state_path(root, relative, *, mkdir=False):
@@ -117,10 +111,6 @@ def regular(path):
     return info
 
 
-def access(path, mode):
-    return os.access(path, mode, effective_ids=True)
-
-
 def digest(path):
     with path.open('rb') as reader:
         return hashlib.file_digest(reader, 'sha256').hexdigest()
@@ -128,7 +118,8 @@ def digest(path):
 
 def matches(path, size, sha256):
     info = regular(path)
-    return (info is not None and info.st_size == size and not info.st_mode & 0o7022 and access(path, os.R_OK)
+    return (info is not None and info.st_uid == os.geteuid() and info.st_size == size
+            and not info.st_mode & 0o7022 and access(path, os.R_OK)
             and digest(path) == sha256)
 
 
@@ -305,7 +296,7 @@ def extract_selected(archive, kind, stage, selected, limit):
 def file_record(path, mode):
     info = regular(path)
     needed = os.R_OK | (os.X_OK if mode & 0o100 else 0)
-    if (not info or not info.st_size or stat.S_IMODE(info.st_mode) & 0o7022 or
+    if (not info or not info.st_size or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o7022 or
             (stat.S_IMODE(info.st_mode) & 0o700) != (mode & 0o700) or not access(path, needed)):
         raise SetupError(f'missing file or incorrect permissions: {path}')
     return {'size': info.st_size, 'sha256': digest(path), 'mode': mode}
@@ -415,16 +406,7 @@ def checkout(path, pin, env):
 
 
 def native_identity(backend):
-    return {'recipe': 1, 'backend': backend, **{name: pin['rev'] for name, pin in sources().items()}}
-
-
-def native_files(backend):
-    libs = CORE_LIBS + (('libggml-vulkan.so',) if backend == 'vulkan' else ())
-    return {f'runtime/lib/{name}': 0o644 for name in libs}
-
-
-def library_path(relative):
-    return re.fullmatch(r'runtime/lib/(?:lib(?:llama|mtmd|ggml(?:-[a-z\d-]+)?))\.so(?:\.\d+)*', relative)
+    return contract.native_identity(backend, sources())
 
 
 def native_ready(root, backend):
@@ -468,7 +450,7 @@ def build_native(root, backend, jobs):
         checked_run(['cmake', '--build', duplex_build, *parallel], env=env)
         checked_run(['ctest', '--test-dir', duplex_build, '--output-on-failure', '--no-tests=error'], env=env)
         stage = work / 'output'
-        stage.mkdir()
+        stage.mkdir(mode=0o700)
         lib_dir = llama_build / 'bin'
         files = native_files(backend)
         for lib in lib_dir.iterdir():
@@ -499,16 +481,6 @@ def build_native(root, backend, jobs):
         publish(root, stage, NATIVE_MARKER, native_identity(backend), files)
     if not native_ready(root, backend):
         raise SetupError('installed native libraries did not verify')
-
-
-def requirements(with_asr):
-    names = {}
-    for path in (CORE, ASR) if with_asr else (CORE,):
-        for line in path.read_text(encoding='utf-8').splitlines():
-            if line and not line.startswith('#'):
-                name, version = line.split('==')
-                names[name.replace('-', '_')] = version
-    return names
 
 
 def python_ready(root, with_asr):
@@ -565,15 +537,39 @@ def install_python(root, with_asr):
         raise SetupError('installed Python dependencies did not verify')
 
 
-def render_devices():
-    return [path for path in sorted(Path('/dev/dri').glob('renderD*'))
-            if (info := lstat(path)) and stat.S_ISCHR(info.st_mode)]
-
-
 def existing_parent(path):
     while not path.exists():
         path = path.parent
     return path
+
+
+def setup_manifest(assets):
+    return {'source': sources(), 'artifact': {name: vars(asset) for name, asset in assets.items()}}
+
+
+def model_assets(root, model_dir, assets):
+    for key in MODEL_KEYS:
+        asset = assets[key]
+        base, relative = contract.model_location(root, model_dir, key, vars(asset))
+        yield base, replace(asset, path=relative)
+
+
+def seal(root, group, manifest, **kwargs):
+    record = contract.snapshot(root, group, manifest, **kwargs)
+    destination = root / contract.prepared_name(group)
+    regular(destination)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=root, prefix='.prepared-', delete=False) as writer:
+            temporary = Path(writer.name)
+            json.dump(record, writer, separators=(',', ':'))
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(temporary, destination)
+        fsync_directory(root)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def report_check(root, args, assets):
@@ -583,25 +579,32 @@ def report_check(root, args, assets):
     missing_tools = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
     print('Build tools (needed only for --build-native): ' + (', '.join(missing_tools) + ' missing' if missing_tools else 'found'))
     if args.backend == 'vulkan':
-        devices = render_devices()
-        usable = [path for path in devices if access(path, os.R_OK | os.W_OK)]
+        devices = contract.render_devices()
+        usable = contract.usable_render_devices(devices)
         print('Vulkan renderD* (effective read/write; no device opened): ' +
               (', '.join(f'{path} ({"accessible" if path in usable else "permission denied"})' for path in devices) or 'none'))
     else:
         usable = True
         print('CPU build/diagnostic only; not the Gateway Vulkan runtime.')
     speech = assets[f'speech_{args.backend}']
+    manifest = setup_manifest(assets)
     results = [
         (PYTHON, python_ready(root, args.with_asr)),
         ('runtime/lib/libduplex.so + llama shared libraries', native_ready(root, args.backend)),
         ('runtime/bin/speech + libspeech.so.4', installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))),
     ]
-    for key in MODEL_KEYS:
-        asset = assets[key]
-        results.append((asset.path, matches(state_path(root, asset.path), asset.size, asset.sha256)))
+    for base, asset in model_assets(root, args.model_dir, assets):
+        results.append((asset.path, matches(state_path(base, asset.path), asset.size, asset.sha256)))
+    groups = ['native', 'speech', 'python', 'models']
     if args.with_asr:
         results.append(('models/sensevoice/model.int8.onnx + tokens.txt', installed(
             root, ASR_MARKER, assets['sensevoice'].sha256, installed_files(ASR_FILES))))
+        groups += ['asr-wheels', 'asr-model']
+    results.extend((f'{group} preparation (rerun corresponding --apply if missing/changed)',
+                    contract.prepared(root, group, manifest, backend=args.backend, model_dir=args.model_dir))
+                   for group in groups)
+    if args.backend == 'vulkan':
+        results.append(('Vulkan loader libvulkan.so.1', contract.vulkan_loader_available()))
     for name, present in results:
         print(f'{"OK" if present else "Missing/invalid"}: {name}')
     return 0 if usable and all(present for _, present in results) else 1
@@ -617,6 +620,7 @@ def remaining_download(root, asset):
 def apply_lock(root):
     import fcntl
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    contract.validate_state(root)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
@@ -648,8 +652,8 @@ def apply(root, args, assets):
                                                     python_ready(root, args.with_asr) else 0)
     if need_speech:
         needed += remaining_download(root, speech) + SPEECH_UNPACKED
-    if args.download_models:
-        needed += sum(remaining_download(root, assets[key]) for key in MODEL_KEYS)
+    models = tuple(model_assets(root, args.model_dir, assets)) if args.download_models else ()
+    needed += sum(remaining_download(root, asset) for where, asset in models if where == root)
     if need_asr:
         needed += remaining_download(root, assets['sensevoice']) + ASR_UNPACKED
     free = shutil.disk_usage(existing_parent(root)).free
@@ -658,26 +662,40 @@ def apply(root, args, assets):
     print(f'State: {root}\nApproved operations require about {needed} additional bytes of free space.', flush=True)
     if not needed and not root.exists():
         return
+    manifest = setup_manifest(assets)
     with apply_lock(root):
         if args.build_native or args.download_runtime:
             require_same_backend(root, args.backend, assets)
         if args.install_python:
             install_python(root, args.with_asr)
+            seal(root, 'python', manifest)
+            if args.with_asr:
+                seal(root, 'asr-wheels', manifest)
         if args.build_native:
             build_native(root, args.backend, args.jobs)
+            seal(root, 'native', manifest, backend=args.backend)
         if args.download_runtime:
             install_archive(root, speech, SPEECH_MARKER, 'zip', SPEECH_FILES, SPEECH_UNPACKED)
+            seal(root, 'speech', manifest, backend=args.backend)
         if args.download_models:
-            for key in MODEL_KEYS:
-                download(root, assets[key])
+            for base, asset in models:
+                if base == root:
+                    download(root, asset)
+                elif not matches(state_path(base, asset.path), asset.size, asset.sha256):
+                    raise SetupError(f'external Gemma asset missing or invalid: {base / asset.path}')
+            seal(root, 'models', manifest, model_dir=args.model_dir)
             if args.with_asr:
                 install_archive(root, assets['sensevoice'], ASR_MARKER, 'tar.bz2', ASR_FILES, ASR_UNPACKED)
+                seal(root, 'asr-model', manifest)
     print('Approved operations verified. Use --check to assess all launch prerequisites.')
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        'After setup and consent, change runtime_enabled and restart Gateway to apply it. '
+        'Wait for active voice to finish before restarting; edits do not disable its deadline.'))
     parser.add_argument('--state-dir', type=Path, required=True, help='absolute plugin data directory (ctx.state.data_dir)')
+    parser.add_argument('--model-dir', type=Path, help='verify an existing private Gemma directory (match model_dir in Gateway); never download into it')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', action='store_true', help='local read-only preflight; no downloads or execution of installed artifacts')
     mode.add_argument('--apply', action='store_true', help='prepare only explicitly approved operations')
@@ -702,6 +720,7 @@ def main(argv=None):
         parser.error('--state-dir must be an absolute, canonical, non-symlink directory other than /')
     if root.is_relative_to(ROOT):
         parser.error('--state-dir must be outside the plugin source directory')
+    previous_umask = os.umask(0o077)
     try:
         if root.resolve() != root:
             parser.error('--state-dir must not have symlink components')
@@ -714,12 +733,15 @@ def main(argv=None):
                 or sysconfig.get_config_var('Py_GIL_DISABLED')):
             raise SetupError('run this script with standard (non-free-threaded) CPython 3.12–3.14')
         assets = load_manifest()
-        require_directory(root)
+        contract.validate_state(root, missing_ok=True)
+        if args.model_dir is not None:
+            contract.validate_state(args.model_dir, missing_ok=args.model_dir == root / 'models/gemma-4-E4B-it')
         if args.check:
             return report_check(root, args, assets)
         apply(root, args, assets)
         return 0
-    except (SetupError, OSError, HTTPException, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as exc:
+    except (SetupError, ConfigError, OSError, csv.Error, HTTPException, subprocess.SubprocessError,
+            zipfile.BadZipFile, tarfile.TarError) as exc:
         # A redirect URL may embed a short-lived signing token; do not log it.
         message = f'HTTP {exc.code}: {exc.reason}' if hasattr(exc, 'code') else str(exc)
         print(f'Setup: {message}', file=sys.stderr)
@@ -727,6 +749,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         print('Setup interrupted; rerun the same approved operation to resume.', file=sys.stderr)
         return 130
+    finally:
+        os.umask(previous_umask)
 
 
 if __name__ == '__main__':

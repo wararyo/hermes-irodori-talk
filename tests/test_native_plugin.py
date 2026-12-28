@@ -63,6 +63,19 @@ class PluginSettingsTest(unittest.TestCase):
             runtime.RuntimeLayout(options).validate()
         self.assertFalse(self.state.exists())
 
+    def test_nonempty_stubs_are_not_prepared_runtime(self):
+        from hermes_plugin.runtime import GGUF, LIBRARIES, MMPROJ, SPEECH_FILE, RuntimeLayout
+        self.state.mkdir(mode=0o700, parents=True)
+        layout = RuntimeLayout(self.settings.load_settings({}.get, self.state))
+        for path in (layout.python, layout.speech, layout.speech.parent / 'libspeech.so.4',
+                     *(layout.lib / name for name in LIBRARIES), layout.options.model_dir / GGUF,
+                     layout.options.model_dir / MMPROJ, layout.speech_models / SPEECH_FILE):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('stub')
+            path.chmod(0o777)
+        with self.assertRaises(self.settings.ConfigError):
+            layout.validate()
+
     def test_launcher_environment_does_not_inherit_profile_secrets_or_overrides(self):
         runtime = importlib.import_module('hermes_plugin.runtime')
         options = self.settings.load_settings({'runtime_enabled': True, 'speed': 1.4}.get, self.state)

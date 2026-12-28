@@ -6,10 +6,17 @@ import errno
 import logging
 import os
 import socket
+from enum import IntEnum
 
 _LOG = logging.getLogger(__name__)
 OWNER_FD = "IRODORI_TALK_MANAGED_OWNER_FD"
 CONFIG_EXIT = 78
+
+
+class Health(IntEnum):
+    DOWN = 0
+    READY = 1
+    GATEWAY_DETACHED = 2
 
 
 async def _probe_owner(owner, timeout):
@@ -19,12 +26,12 @@ async def _probe_owner(owner, timeout):
         await loop.sock_sendall(owner, challenge)
         while reply := await loop.sock_recv(owner, 18):
             if len(reply) == 17 and reply[:16] == challenge:
-                return reply[16:] == b"\x01"
-        return False
+                return Health(reply[16])
+        return Health.DOWN
     try:
         return await asyncio.wait_for(exchange(), timeout)
-    except (OSError, TimeoutError):
-        return False
+    except (OSError, TimeoutError, ValueError):
+        return Health.DOWN
 
 
 class Supervisor:
@@ -45,6 +52,10 @@ class Supervisor:
     @property
     def state(self):
         return self._state
+
+    @property
+    def active(self):
+        return self._task is not None and not self._task.done()
 
     def _set(self, value):
         if self._state != value:
@@ -130,7 +141,7 @@ class Supervisor:
                 try:
                     await asyncio.wait_for(asyncio.shield(exited), self.term_timeout)
                 except TimeoutError:
-                    # ランチャーだけを止める。子は Linux の parent-death SIGKILL で止まる。
+                    # 正常な回収はランチャーが行う。強制終了時は直接の子にだけ parent-death が届く。
                     if proc.returncode is None:
                         try:
                             proc.kill()
@@ -154,24 +165,25 @@ class Supervisor:
         loop = asyncio.get_running_loop()
         startup_until = loop.time() + self.startup_grace
         healthy_since = unhealthy_since = None
-        was_ready = False
+        was_live = False
         while proc.returncode is None:
-            healthy = await _probe_owner(owner, self.health_timeout)
+            health = await _probe_owner(owner, self.health_timeout)
             if proc.returncode is not None or self._stop.is_set():
                 return
             now = loop.time()
-            if healthy:
-                self._set("ready")
-                was_ready, unhealthy_since = True, None
+            if health is not Health.DOWN:
+                # 生存が確認できれば再起動しない。Gateway 添付前/再添付中は通話準備済みではない。
+                self._set("ready" if health is Health.READY else "degraded")
+                was_live, unhealthy_since = True, None
                 if healthy_since is None:
                     healthy_since = now
                 if now - healthy_since >= 300:
                     self._retries = 0
             else:
                 healthy_since = None
-                if not was_ready and now >= startup_until:
+                if not was_live and now >= startup_until:
                     return
-                if was_ready:
+                if was_live:
                     self._set("degraded")
                     if unhealthy_since is None:
                         unhealthy_since = now

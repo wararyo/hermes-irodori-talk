@@ -22,6 +22,7 @@ class IrodoriTalkAdapter(BasePlatformAdapter):
         self._get_config, self._data_dir, self._profile_home = get_config, data_dir, profile_home
         self._lock = asyncio.Lock()
         self._supervisor = None
+        self._launch_state_dir = None
         self._starting = None
         self._attached = False
         self._idle_state = "stopped"
@@ -31,12 +32,19 @@ class IrodoriTalkAdapter(BasePlatformAdapter):
         return self._supervisor.state if self._supervisor is not None else self._idle_state
 
     @property
+    def deadline_state_dir(self):
+        # 起動設定の切り替えには Gateway 再起動が必要。回収完了まで同じ状態をフックに見せる。
+        supervisor = self._supervisor
+        return self._launch_state_dir if supervisor is not None and supervisor.active else None
+
+    @property
     def send_path_degraded(self):
         return self.state != "ready"
 
     @property
     def DEGRADED_STATUS_MESSAGE(self):
-        message = "enable runtime_enabled only after setup and consent" if self.state == "disabled" else "see the Gateway log"
+        message = ("after setup and consent, enable runtime_enabled and restart Gateway"
+                   if self.state == "disabled" else "see the Gateway log")
         return f"voice runtime is {self.state}; {message}"
 
     def _publish(self):
@@ -72,6 +80,7 @@ class IrodoriTalkAdapter(BasePlatformAdapter):
                 env=launcher_env(options, self._profile_home), startup_grace=options.startup_timeout,
                 on_state_change=self._publish,
             )
+            self._launch_state_dir = options.state_dir
             self._supervisor.start()
         except ConfigError as error:
             self._idle_state = "failed"

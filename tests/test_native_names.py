@@ -17,6 +17,20 @@ from tests.test_session import FakeAsr, FakeBrain, FakeHermes, FakeTts
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses Linux loopback socket ownership')
 class NativeNamesTest(unittest.IsolatedAsyncioTestCase):
+    def test_model_files_alone_do_not_enable_asr(self):
+        from hermes_plugin.native import make_roles
+        from hermes_plugin.runtime import RuntimeLayout, launcher_env
+        from hermes_plugin.settings import load_settings
+
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        asr = state / 'models/sensevoice'
+        asr.mkdir(parents=True)
+        for name in ('model.int8.onnx', 'tokens.txt'):
+            (asr / name).write_text('fixture')
+        with patch.object(RuntimeLayout, 'validate', return_value=None):
+            _, (_, _, server) = make_roles(launcher_env(load_settings({}.get, state), state))
+        self.assertNotIn('IRODORI_TALK_ASR_MODEL_DIR', server.env)
+
     async def test_settings_and_health_reach_the_actual_server(self):
         from hermes_plugin.native import _healthy, make_roles
         from hermes_plugin.runtime import RuntimeLayout, launcher_env
@@ -34,7 +48,7 @@ class NativeNamesTest(unittest.IsolatedAsyncioTestCase):
                     'IRODORI_TALK_LISTEN_FD': '10', 'IRODORI_TALK_NATIVE_MANAGED': '0',
                     'IRODORI_TALK_MANAGED_HEALTH_KEY': 'ignored',
                     'IRODORI_TALK_HERMES_BIN': '/wrong', 'IRODORI_TALK_HERMES_HOME': '/wrong'})
-        with patch.object(RuntimeLayout, 'validate'):
+        with patch.object(RuntimeLayout, 'validate', return_value=None):
             _, (speech, bridge, server) = make_roles(env)
         self.assertEqual(bridge.env['IRODORI_TALK_BRIDGE_PORT'], str(settings.bridge_port))
         self.assertEqual(bridge.env['IRODORI_TALK_BRIDGE_BUDGET'], '0')

@@ -2,6 +2,7 @@
 import asyncio
 import hmac
 import http.server
+import json
 import os
 import signal
 import socket
@@ -19,6 +20,15 @@ def launch(state, behavior, ports):
     roles = tuple(Role(name, (sys.executable, __file__, 'child', str(state), behavior, str(port), name),
                        port, {'FIXTURE_KEY': key.hex()}, proof=key if name == 'server' else None)
                   for name, port in zip(('speech', 'bridge', 'server'), ports))
+    if behavior == 'bridge-detached':
+        from dataclasses import replace
+        role = roles[1]
+        role = replace(role, argv=(sys.executable, '-I', str(ROOT / 'app/bridge.py')), env={
+            'HERMES_HOME': str(state / 'empty-profile'), 'IRODORI_TALK_MANAGED': '1',
+            'IRODORI_TALK_NATIVE_MANAGED': '1', 'IRODORI_TALK_BRIDGE_GATEWAY': '0',
+            'IRODORI_TALK_BRIDGE_BASE': str(state), 'IRODORI_TALK_BRIDGE_PORT': str(role.port),
+        })
+        roles = (roles[0], role, roles[2])
     with owner_socket(int(os.environ[OWNER_FD])) as channel:
         return run(state, roles, channel)
 
@@ -39,6 +49,19 @@ async def own(state, behavior, ports):
 def child(state, behavior, port, name):
     if behavior == 'ignore-term':
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if behavior == 'orphan' and name == 'server':
+        # The direct child takes the default SIGTERM; a stubborn descendant outlives it.
+        reader, writer = os.pipe()
+        if os.fork() == 0:
+            os.close(reader)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            (state / 'grandchild.pid').write_text(str(os.getpid()))
+            os.close(writer)
+            signal.pause()
+            os._exit(0)
+        os.close(writer)
+        os.read(reader, 1)
+        os.close(reader)
     (state / f'{name}.pid').write_text(str(os.getpid()))
     if behavior == 'no-speech-listener' and name == 'speech':
         signal.pause()
@@ -51,6 +74,8 @@ def child(state, behavior, port, name):
                 proof = hmac.digest(bytes.fromhex(os.environ['FIXTURE_KEY']), challenge.encode(), 'sha256').hex()
                 self.send_header('X-Irodori-Talk-Health-Proof', proof)
             self.end_headers()
+            if name == 'bridge':
+                self.wfile.write(json.dumps({'gateway_connected': True}).encode())
 
     server = http.server.HTTPServer(('127.0.0.1', port), Handler, bind_and_activate=False)
     if 'IRODORI_TALK_LISTEN_FD' in os.environ:
