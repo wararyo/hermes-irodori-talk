@@ -1,6 +1,6 @@
 # 導入・運用
 
-この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は送信前に停止します。以下は配布候補を検証するための手順です。[対応環境](compatibility.md)に記載のとおり、検証に使った `--ref` は公開リポジトリの SHA-256 を受け付けません。[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に対応済みの配布版が出るまで、`main` を使って以下の導入手順を実行しないでください。
+この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は送信前に停止します。以下は配布候補を検証するための手順です。[対応環境](compatibility.md)を確認し、一般向けの導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で検証済みとされた完全な40桁のコミットIDを使ってください。配布版が出るまでは `main` で代用しません。
 
 ## 導入スキルだけを先に読む
 

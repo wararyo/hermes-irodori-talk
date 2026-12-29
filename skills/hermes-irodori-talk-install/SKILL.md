@@ -16,7 +16,7 @@ metadata:
 
 ## 版と対象を確かめる
 
-1. 取得元は `wararyo/hermes-irodori-talk`。README、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) と [対応環境](../../docs/compatibility.md) を照合する。`plugin.yaml` の版番号は配布の証拠ではない。公開リポジトリは SHA-256 形式。以前検証した `--ref` は 40 桁の SHA-1 のみ受け付ける。公開済みの対象版と、対象ビルドで検証済みの固定版導入方法を確認できなければ、一般向けの配布版はないと回答して止める。`main`、短縮 SHA、タグ名、検証用の SHA を `--ref` に代用しない。利用者が未公開検証を依頼し、候補を手渡した場合だけ、その候補と新しい隔離ホームを使う。候補を公開したり push したりしない。
+1. 取得元は `wararyo/hermes-irodori-talk`。README、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) と [対応環境](../../docs/compatibility.md) を照合する。`plugin.yaml` の版番号は配布の証拠ではない。公開済みの対象版と、対象ビルドで導入検証済みの完全な40桁のコミットID（SHA-1）が確認できなければ、一般向けの配布版はないと回答して止める。`main`、短縮ID、タグ名、旧SHA-256版や検証用のコミットIDを `--ref` に代用しない。利用者が未公開検証を依頼し、候補を手渡した場合だけ、その候補と新しい隔離ホームを使う。候補を公開したり push したりしない。
 2. [運用手順](../../docs/operations.md)を固定した候補・配布コミットの作業ツリーから読む。スキルだけが Hermes ホームにコピーされている場合、相対リンクはコピー先ではなく元の Git 作業ツリー基準。出所や Git HEAD を確認できない場合は続けない。スキルは隔離セッションに明示的に先読み込みする。既存プロファイルへの常設、`skills.auto_load` の変更、既存設定や認証のコピー、無承認のワンショット実行は行わない。
 3. `hermes --version`、`hermes plugins install --help`、対象プロファイルの `config path` / Gateway の運用方法を確認する。Linux x86_64 / Vulkan、CPython、ディスク、render ノードへの Gateway ユーザーの実効権限を確認する。端末ツールが別ホストやサンドボックスを指している場合は、Gateway ホストに対して確認し直す。既存プロファイル、利用中の Gateway、プロバイダーの設定やトークンを勝手に変えない。
 

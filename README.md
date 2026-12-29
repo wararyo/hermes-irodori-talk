@@ -13,7 +13,7 @@ Hermes Agent と声で会話するための開発中のプロジェクトです�
 
 ## 導入手順の位置づけ
 
-公開リポジトリは SHA-256 形式です。検証に使った Hermes Agent の `plugins install --ref` は 40 桁の SHA-1 のみを受け付けるため、このリポジトリを固定版として導入できません。コミット ID の切り詰めや `main` での代用はしないでください。[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に検証済みの配布版が出るまでは、[導入スキル](skills/hermes-irodori-talk-install/SKILL.md)と[運用手順](docs/operations.md)は開発時の参考資料です。
+固定版の導入には、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に案内された検証済みの完全な40桁のコミットID（SHA-1）が必要です。`main`、タグ名、短縮IDでは代用しません。一般向けリリースが出るまでは、[導入スキル](skills/hermes-irodori-talk-install/SKILL.md)と[運用手順](docs/operations.md)は開発時の参考資料です。
 
 音声ホストの対象は Linux x86_64（glibc 2.34 以上）、標準 CPython **3.12–3.14**（`venv`／`ensurepip` 付き）、Vulkan と実行ユーザーの render デバイス権限です。音声ランタイムの Python は Gateway の環境とは別です。Hermes Agent 本体は[公式の導入要件](https://hermes-agent.nousresearch.com/docs/user-guide/installation/#prerequisites)を参照してください。通常のネイティブ検証には同じホスト・プロファイルの managed Gateway を使います。
 

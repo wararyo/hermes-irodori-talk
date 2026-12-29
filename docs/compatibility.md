@@ -12,7 +12,7 @@
 
 ## 固定版の選び方
 
-公開リポジトリは **SHA-256** 形式で、コミット ID は 64 桁です。検証に使った Hermes ビルドの `plugins install --ref` は 40 桁の SHA-1 のみ受け付けるため、この開発版はその方法では導入できません。ID を切り詰めたり、タグ名やブランチで代用したりしません。[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に対象版と検証済みの固定版導入方法が揃うまで、一般向け導入は案内しません。
+検証に使った Hermes ビルドの `plugins install --ref` は完全な40桁のコミットID（SHA-1）のみ受け付けます。[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に対象版と検証済みのコミットIDが揃うまで、一般向け導入は案内しません。タグ名、ブランチ名、短縮IDや、旧SHA-256版のコミットIDでは代用できません。形式が適合することと、公開先からの導入が検証済みであることは別です。
 
 ## Android は別工程
 
