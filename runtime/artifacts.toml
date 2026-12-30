@@ -31,6 +31,13 @@ size = 31158122
 sha256 = "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8"
 path = "runtime/downloads/llama-b13642-bin-win-vulkan-x64.zip"
 
+# 固定ソースから GitHub Actions でビルドした duplex.dll。手順は docs/upstream.md。
+[artifact.duplex_windows]
+url = "https://github.com/wararyo/hermes-irodori-talk/releases/download/duplex-windows-e377b7b9acc2-1/duplex-windows-e377b7b9acc2-1-x64.zip"
+size = 49540
+sha256 = "bfd662b59bdabcbca71240f5913728197efaece61d86d468e631d172b1df57d8"
+path = "runtime/downloads/duplex-windows-e377b7b9acc2-1-x64.zip"
+
 [artifact.speech_windows_vulkan]
 url = "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip"
 size = 21198547

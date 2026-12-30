@@ -49,8 +49,8 @@ py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 ```
 
 - **Python**: python.org か uv の x64 版 CPython 3.12–3.14。Microsoft Store 版は AppData への書き込みを専用の場所へ転送するため、`STATE` が AppData にあると拒否する。
-- **ネイティブライブラリー**: llama.cpp は、固定ソースと同じコミットの公式ビルド `llama-b13642-bin-win-vulkan-x64.zip`（31,158,122 bytes、MIT。同梱の `libomp.dll` は LLVM のライセンス）を使う。`duplex.dll` は、ビルド済みの固定版が `runtime/artifacts.toml` の `artifact.duplex_windows` にあれば、`--download-runtime` が llama.cpp と一緒に取得する。この場合、コンパイラーは要らない。**固定版はまだ公開していない**ため、今は次のビルドが必要。
-- **ビルド**（`--build-native`）: Visual Studio 2022 以降、または Build Tools の C++ ツール（同梱の CMake / Ninja を使える）と Git。Vulkan SDK は要らない。`vcvars64.bat` は自動で読み込む。開発者用プロンプトから実行した場合はその設定を使う。
+- **ネイティブライブラリー**: llama.cpp は、固定ソースと同じコミットの公式ビルド `llama-b13642-bin-win-vulkan-x64.zip`（31,158,122 bytes、MIT。同梱の `libomp.dll` は LLVM のライセンス）を使う。`duplex.dll` は、固定ソースからビルドした配布物（49,540 bytes）を使う。どちらも `--download-runtime` が取得するので、コンパイラーは要らない。
+- **自分でビルドする場合**（`--build-native`）: Visual Studio 2022 以降、または Build Tools の C++ ツール（同梱の CMake / Ninja を使える）と Git。Vulkan SDK は要らない。`vcvars64.bat` は自動で読み込む。開発者用プロンプトから実行した場合はその設定を使う。
 - **実行時**: Visual C++ 再頒布可能パッケージ（x64）。
 - **GPU**: `vulkan-1.dll` と、ディスプレイドライバーが登録した Vulkan ドライバーの有無を確認する。speech.cpp の Windows 版は Vulkan 版だけなので、`--backend cpu` は選べない。
 - **権限**: `STATE` とその中身は、所有者と書き込み権が実行ユーザー・SYSTEM・Administrators に限られている必要がある。新しく作るフォルダーは継承を切って作る（Python 3.12.4 以降）。既存のフォルダーで拒否されたら、`icacls` でほかのユーザーの書き込み権を確認する。
