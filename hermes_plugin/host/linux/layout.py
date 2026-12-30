@@ -1,4 +1,5 @@
 """Linux 版の資材のファイル名と配置。パスは状態ディレクトリからの相対。"""
+import os
 import re
 
 SHIM = "libduplex.so"
@@ -16,6 +17,15 @@ CORE_REQUIREMENTS = "runtime/requirements-linux.txt"
 ASR_REQUIREMENTS = "runtime/requirements-sensevoice-linux.txt"
 # コマンドを一つも見つけさせない PATH。
 NO_COMMANDS = "/dev/null"
+# ランチャーの PATH。
+COMMAND_PATH = os.defpath
+# speech.cpp に、モデルを勝手に取得させないための環境変数。PATH だけで足りる。
+NO_DOWNLOADS = {}
+
+
+def system_env():
+    """親の環境変数を引き継がない子にも、OS が必要とするもの。"""
+    return {}
 
 
 def library_path(relative):

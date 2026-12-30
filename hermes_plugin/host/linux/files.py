@@ -45,6 +45,11 @@ def open_private(path, flags):
     raise PermissionError("unsafe private file")
 
 
+def while_shared(action):
+    """ほかのプロセスが読んでいるファイルの、置き換えや削除。Linux では待たずにできる。"""
+    return action()
+
+
 def set_mode(fd, mode):
     os.fchmod(fd, mode)
 

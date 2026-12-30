@@ -105,6 +105,32 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 
 SenseVoice ASR は既定で入れます。`--install-python` と `--download-models` の行、それに最後の `--check` に `--with-asr` を付けます。入れない場合は `--with-asr` を外しますが、ブラウザの音声認識が使えない端末では発話を文字起こしできません。サイズの内訳、再開方法、ビルドに必要なコマンドは [上流の準備手順](upstream.md) にあります。セットアップは Gateway、録音、プラグイン有効化、待受を変更しません。`--check` が `0` でも、ドライバーと音声合成の動作は別に確認します。
 
+## Windows
+
+`0.1.1` より後の版が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。
+
+1. **Python を用意します。** python.org か uv の x64 版 CPython 3.12–3.14 を使います。Microsoft Store 版は、下の `STATE` に書き込めないため使えません。Visual Studio は要りません。
+
+2. **データの保存先を決めます。** Windows のパスの長さの上限に収まるよう、短い絶対パス（85 文字まで）を `state_dir` に設定します。フォルダーは準備のときに、本人・SYSTEM・Administrators だけが使える権限で作られます。先に作っておく必要はありません。
+
+   ```powershell
+   $STATE = "$env:LOCALAPPDATA\hermes-irodori-talk"
+   hermes -p $PROFILE_NAME config set plugins.entries.hermes-irodori-talk.settings.state_dir $STATE
+   ```
+
+3. **資材を準備します。** `PLUGIN_DIR` は `hermes -p $PROFILE_NAME config path` が示す `config.yaml` と同じフォルダーの `plugins\hermes-irodori-talk` です。`py -3.13` は、用意した Python に合わせて読み替えます。`--build-native` は要りません。
+
+   ```powershell
+   Set-Location $PLUGIN_DIR
+   py -3.13 -B scripts/setup_runtime.py --state-dir $STATE --check
+   py -3.13 -B scripts/setup_runtime.py --state-dir $STATE --apply --install-python --with-asr
+   py -3.13 -B scripts/setup_runtime.py --state-dir $STATE --apply --download-runtime
+   py -3.13 -B scripts/setup_runtime.py --state-dir $STATE --apply --download-models --with-asr
+   py -3.13 -B scripts/setup_runtime.py --state-dir $STATE --check --with-asr
+   ```
+
+`--check` が `0` になったら、下の「有効化と起動」に進みます。確認には `Invoke-RestMethod http://127.0.0.1:18765/healthz` を使えます。停止すると、子プロセスは猶予なく終了します。[使う資材と、常駐の仕組みの違い](upstream.md#windows-x64)も参照してください。
+
 ## 有効化と起動
 
 資材取得の承認は、モデルの常駐や外部アクセスへの承認ではありません。会話していなくてもモデルがメモリーに残ること、待機時とピーク時の VRAM／共有メモリーの使用量は未計測であることを伝えます。使用量が分からないまま常駐させたくない場合は無効のままにします。計測する場合は、了承の上で実機の同じモニターで起動前・起動直後・無通話の待機中・停止後を比較します。

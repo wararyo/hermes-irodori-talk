@@ -3,7 +3,7 @@ import http.client
 import http.server
 import json
 import os
-import select
+import random
 import signal
 import socket
 import subprocess
@@ -16,19 +16,70 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from hermes_plugin.host import layout
+
+# Windows はプロセスの起動が遅い。
+START = 10 if sys.platform == 'win32' else 1
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).with_name('fixtures') / 'native_child.py'
+
+
+def inherit(listener):
+    if sys.platform != 'win32':
+        return {'pass_fds': (listener.fileno(),)}
+    listener.set_inheritable(True)
+    return {'startupinfo': subprocess.STARTUPINFO(lpAttributeList={'handle_list': [listener.fileno()]})}
 
 
 def ephemeral_ports():
     with ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(3)]
         for listener in sockets:
-            listener.bind(('127.0.0.1', 0))
+            # OS が外向きの接続に割り当てる範囲を避ける。Windows の所有者チャネルもそこから取る。
+            while True:
+                try:
+                    listener.bind(('127.0.0.1', random.randrange(20000, 32000)))
+                    break
+                except OSError:
+                    pass
         return [listener.getsockname()[1] for listener in sockets]
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'uses Linux ownership and parent death')
+class Watched:
+    """PID の再利用に惑わされずに、一つのプロセスの終了を待つ。"""
+
+    def __init__(self, pid):
+        if sys.platform == 'win32':
+            import ctypes
+            self.kernel = ctypes.WinDLL('kernel32')
+            self.kernel.OpenProcess.restype = ctypes.c_void_p
+            self.handle = ctypes.c_void_p(self.kernel.OpenProcess(0x100001, False, pid))  # SYNCHRONIZE | TERMINATE
+            assert self.handle, 'process is already gone'
+        else:
+            import select
+            self.fd = os.pidfd_open(pid)
+            self.selector = select.poll()
+            self.selector.register(self.fd, select.POLLIN)
+
+    def poll(self, timeout):
+        """timeout ミリ秒以内に終わったか。"""
+        if sys.platform == 'win32':
+            return self.kernel.WaitForSingleObject(self.handle, timeout) == 0
+        return bool(self.selector.poll(timeout))
+
+    def close(self):
+        alive = not self.poll(0)
+        if sys.platform == 'win32':
+            if alive:
+                self.kernel.TerminateProcess(self.handle, 1)
+            self.kernel.CloseHandle(self.handle)
+        else:
+            if alive:
+                signal.pidfd_send_signal(self.fd, signal.SIGKILL)
+            os.close(self.fd)
+
+
+@unittest.skipUnless(sys.platform in ('linux', 'win32'), 'uses OS process ownership')
 class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -38,15 +89,15 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
     def supervisor(self, behavior='serve', ports=None):
         from hermes_plugin.supervisor import Supervisor
-        return Supervisor(self.argv(behavior, ports), cwd=ROOT, env={'PATH': os.defpath},
-                          startup_grace=1, health_interval=.05, health_timeout=.7, retry_delays=(.05, .1),
+        return Supervisor(self.argv(behavior, ports), cwd=ROOT, env={**layout.system_env(), 'PATH': os.defpath},
+                          startup_grace=START, health_interval=.05, health_timeout=.7, retry_delays=(.05, .1),
                           term_timeout=1.7, stop_timeout=3.5)
 
     def argv(self, behavior='serve', ports=None):
         return [sys.executable, str(FIXTURE), 'launch', str(self.state), behavior,
                 *map(str, ports or self.ports)]
 
-    async def until(self, condition, sec=5):
+    async def until(self, condition, sec=5 * START):
         deadline = time.monotonic() + sec
         while time.monotonic() < deadline:
             if condition():
@@ -56,12 +107,22 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
     def pid(self, role):
         path = self.state / f'{role}.pid'
-        return int(path.read_text()) if path.is_file() and path.stat().st_size else None
+        text = path.read_text() if path.is_file() else ''
+        return int(text) if text else None  # 書きかけの間は空になる
 
     @staticmethod
     def running(pid):
         if pid is None:
             return False
+        if sys.platform == 'win32':
+            try:
+                watched = Watched(pid)
+            except AssertionError:
+                return False
+            try:
+                return not watched.poll(0)
+            finally:
+                watched.kernel.CloseHandle(watched.handle)
         try:
             return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
         except FileNotFoundError:
@@ -79,6 +140,33 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(time.monotonic() - before, 4)
         self.assertEqual(supervisor.state, 'stopped')
         self.assertFalse(any(map(self.running, children)))
+
+    async def test_challenge_split_across_the_startup_check_is_answered(self):
+        """起動直後の所有者確認で読んだ分も、本処理に引き継がれる。"""
+        from hermes_plugin import native
+        from hermes_plugin.host import channel
+        gateway, child = channel.pair()
+        self.addCleanup(gateway.close)
+        whole = sys.platform == 'linux'  # SEQPACKET は分割されない
+        challenge = os.urandom(16)
+        gateway.send(challenge if whole else challenge[:5])
+        await asyncio.sleep(.05)
+        seen = []
+
+        def roles(_env):
+            if not whole:
+                gateway.send(challenge[5:])
+            return self.state, ()
+
+        def run(_state, _roles, owner):
+            seen.append(owner.receive(1000))
+            return 0
+
+        env = {native.OWNER_FD: str(child.detach())}
+        with mock.patch.dict(os.environ, env), mock.patch.object(native, 'make_roles', roles), \
+                mock.patch.object(native, 'run', run), mock.patch.object(native.os, 'umask'):
+            self.assertEqual(native.main(), 0)
+        self.assertEqual(seen, [challenge])
 
     async def test_foreign_port_is_neither_adopted_nor_stopped(self):
         foreign = http.server.HTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)
@@ -118,7 +206,7 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         supervisor.start()
         await self.until(lambda: supervisor.state == 'ready')
         old = self.pid('server')
-        os.kill(old, signal.SIGKILL)
+        os.kill(old, getattr(signal, 'SIGKILL', signal.SIGTERM))
         await self.until(lambda: self.pid('server') not in (None, old) and supervisor.state == 'ready')
 
     async def test_owner_sigkill_stops_all_roles(self):
@@ -135,18 +223,12 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await asyncio.to_thread(grandchild.poll, 1800), 'stubborn grandchild survived owner death')
 
     def watch_pid(self, pid):
-        fd = os.pidfd_open(pid)
-        poll = select.poll()
-        poll.register(fd, select.POLLIN)
-        self.addCleanup(os.close, fd)
-        def cleanup():
-            if not poll.poll(0):
-                signal.pidfd_send_signal(fd, signal.SIGKILL)
-        self.addCleanup(cleanup)
-        return poll
+        watched = Watched(pid)
+        self.addCleanup(watched.close)
+        return watched
 
     async def test_shutdown_reaps_stubborn_descendant_after_direct_child_dies(self):
-        foreign = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)
+        foreign = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
         self.addCleanup(lambda: (foreign.kill(), foreign.wait(3)) if foreign.poll() is None else foreign.wait())
         supervisor = self.supervisor('orphan')
         self.addAsyncCleanup(supervisor.stop)
@@ -161,7 +243,7 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_bridge_without_gateway_is_degraded_without_restart(self):
         supervisor = self.supervisor('bridge-detached')
-        supervisor.startup_grace = supervisor.failure_grace = .4
+        supervisor.startup_grace, supervisor.failure_grace = START * .4, .4
         self.addAsyncCleanup(supervisor.stop)
         supervisor.start()
         await self.until(lambda: supervisor.state in ('ready', 'degraded'))
@@ -214,14 +296,14 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
             listener.bind(('127.0.0.1', 0))
             listener.listen()
             host, port = listener.getsockname()
-            env = {'IRODORI_TALK_MANAGED': '1', 'IRODORI_TALK_NATIVE_MANAGED': '1', 'IRODORI_TALK_BRIDGE_GATEWAY': '0',
+            env = {**layout.system_env(), 'IRODORI_TALK_MANAGED': '1', 'IRODORI_TALK_NATIVE_MANAGED': '1', 'IRODORI_TALK_BRIDGE_GATEWAY': '0',
                    'IRODORI_TALK_BRIDGE_BASE': str(self.state), 'IRODORI_TALK_BRIDGE_PORT': str(port),
                    'IRODORI_TALK_LISTEN_FD': str(listener.fileno())}
             process = subprocess.Popen([sys.executable, '-I', str(ROOT / 'app/bridge.py')], env=env,
-                                       pass_fds=(listener.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                       **inherit(listener), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 def health():
-                    conn = http.client.HTTPConnection(host, port, timeout=1)
+                    conn = http.client.HTTPConnection(host, port, timeout=START)
                     try:
                         conn.request('GET', '/health')
                         with conn.getresponse() as result:

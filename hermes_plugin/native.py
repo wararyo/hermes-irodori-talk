@@ -22,6 +22,7 @@ HOST = "127.0.0.1"
 owner_socket = channel.owner_socket
 ROLES = ("speech", "bridge", "server")
 DIAGNOSTICS = frozenset({"state directory is locked", "configured loopback port is occupied",
+                         "configured loopback port is temporarily unavailable; retrying",
                          "invalid bridge token file", "required native runtime files are unavailable",
                          "native child could not start; see the role log", "could not initialize native runtime",
                          "native descendants did not exit within the shutdown budget",
@@ -29,7 +30,11 @@ DIAGNOSTICS = frozenset({"state directory is locked", "configured loopback port 
 
 
 class Conflict(RuntimeError):
-    pass
+    """設定を直すまで解消しない。再試行しない。"""
+
+
+class Unavailable(RuntimeError):
+    """時間を置けば解消しうる。監督側が間隔を空けて再試行する。"""
 
 
 @dataclass(frozen=True)
@@ -56,10 +61,10 @@ def make_roles(env):
     layout = RuntimeLayout(options)
     asr = layout.validate()
     token = str(state / "bridge-token")
-    child_base = {"LANG": "C.UTF-8", "HOME": str(state), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    child_base = {**host_layout.system_env(), "LANG": "C.UTF-8", "HOME": str(state), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     # v0.20.0 は posix_spawnp で curl を探す。絶対パスで speech を実行し、PATH にはディレクトリを与えない。
     speech_env = {**child_base, "PATH": host_layout.NO_COMMANDS, "SPEECH_MODEL_DIR": str(layout.speech_models),
-                  "SPEECH_NO_UPDATE_CHECK": "1", **host_layout.library_env(layout.speech.parent)}
+                  "SPEECH_NO_UPDATE_CHECK": "1", **host_layout.NO_DOWNLOADS, **host_layout.library_env(layout.speech.parent)}
     speech = (str(layout.speech), "serve", SPEECH_MODEL, "--host", HOST, "--port", str(ports["speech"]),
               "--codec-decoder", "w384-48k")
     if voice:
@@ -106,6 +111,8 @@ def _listener(port, *, listen=False):
             sock = stack.enter_context(process.bind(HOST, port))
             if listen:
                 sock.listen(64)
+        except BlockingIOError:
+            raise Unavailable("configured loopback port is temporarily unavailable; retrying") from None
         except OSError as error:
             if error.errno == errno.EADDRINUSE:
                 raise Conflict("configured loopback port is occupied") from None
@@ -181,9 +188,8 @@ def _shutdown(scope, children):
         raise Conflict("native descendants did not exit within the shutdown budget")
 
 
-def run(state, roles, owner_channel):
+def run(state, roles, owner):
     """本番では make_roles() のみがコマンドを構成。テストはここへプロセス fixture を渡せる。"""
-    owner = channel.Owner(owner_channel)
     children = {}
     if not owner.poll():
         return 0
@@ -201,7 +207,7 @@ def run(state, roles, owner_channel):
                          for role in roles if role.name != "speech"}
             speech = roles[0]
             with _listener(speech.port):
-                pass  # speech.cpp は継承 FD を受け取れないので、起動後も inode を確認する。
+                pass  # speech.cpp は継承 FD を受け取れないので、起動後も待受の持ち主を確認する。
             _token(state)
             stack.callback(_shutdown, scope, children)
             while owner.poll():
@@ -217,13 +223,8 @@ def run(state, roles, owner_channel):
                             if not owner.poll():
                                 return 0
                             children[role.name] = _spawn(scope, role, state, listeners[role.name])
-                    elif not process.is_listening(children["speech"].pid, HOST, speech.port):
-                        try:
-                            with _listener(speech.port):
-                                pass
-                        except Conflict:
-                            if not process.is_listening(children["speech"].pid, HOST, speech.port):
-                                raise
+                    elif process.is_taken(children["speech"].pid, HOST, speech.port):
+                        raise Conflict("configured loopback port is occupied")
                 if (challenge := owner.receive()) is not None:
                     health = Health.DOWN
                     if len(children) == len(roles):
@@ -243,6 +244,9 @@ def run(state, roles, owner_channel):
     except Conflict as error:
         print(str(error), file=sys.stderr, flush=True)
         return CONFIG_EXIT
+    except Unavailable as error:
+        print(str(error), file=sys.stderr, flush=True)
+        return 1
     except (OSError, ValueError):
         print("could not initialize native runtime", file=sys.stderr, flush=True)
         return CONFIG_EXIT
@@ -252,10 +256,12 @@ def main():
     os.umask(0o077)
     try:
         with owner_socket(int(os.environ[OWNER_FD])) as owner_channel:
-            if not channel.Owner(owner_channel).poll():
+            # poll() は届いた分を読み込むことがある。作り直すと失われるので、最後まで同じ Owner を使う。
+            owner = channel.Owner(owner_channel)
+            if not owner.poll():
                 return 0
             state, roles = make_roles(os.environ)
-            return run(state, roles, owner_channel)
+            return run(state, roles, owner)
     except ConfigError:
         print("required native runtime files are unavailable", file=sys.stderr, flush=True)
     except (OSError, ValueError, KeyError):

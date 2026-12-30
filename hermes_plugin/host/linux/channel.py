@@ -1,4 +1,5 @@
 """Gateway が持つ片端が閉じたことを、ランチャーがカーネル経由で知るための SEQPACKET ソケット。"""
+import asyncio
 import select
 import socket
 
@@ -19,6 +20,16 @@ def child_env(child):
 def child_options(child):
     """ランチャーを起動する subprocess の引数。"""
     return {"start_new_session": True, "pass_fds": (child.fileno(),)}
+
+
+async def exchange(owner, challenge):
+    """確認要求を送り、それに対する応答の1バイトを返す。閉じられたら None。古い応答は読み飛ばす。"""
+    loop = asyncio.get_running_loop()
+    await loop.sock_sendall(owner, challenge)
+    while reply := await loop.sock_recv(owner, 18):
+        if len(reply) == 17 and reply[:16] == challenge:
+            return reply[16]
+    return None
 
 
 def owner_socket(fd):

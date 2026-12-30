@@ -247,7 +247,8 @@ class RuntimeLayout:
 def launcher_env(options, profile_home):
     """Gateway のプロファイルだけをブリッジへの接続に使い、認証情報や .env は渡さない。"""
     return {
-        "PATH": os.defpath,
+        **host_layout.system_env(),
+        "PATH": host_layout.COMMAND_PATH,
         "LANG": "C.UTF-8",
         "PYTHONUTF8": "1",
         "PYTHONDONTWRITEBYTECODE": "1",

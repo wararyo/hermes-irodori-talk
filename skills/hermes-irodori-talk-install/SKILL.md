@@ -14,7 +14,7 @@ metadata:
 
 「GitHubの wararyo/hermes-irodori-talk を使いたい」と頼まれたときに使う。最初の返事でインストールや起動を始めず、下の順に、調査→条件確認→同意→導入→報告を進める。各段階で問題があれば、その時点で理由を伝えて止まる。
 
-対象は **Linux x86_64** の Hermes ホストです。Windows / macOS / ARM は0.1.1時点で未対応です。
+対象は **Linux x86_64** と **Windows x64** の Hermes ホストです。macOS / ARM は未対応です。Windows は `0.1.1` より後の版が必要で、`0.1.1` しか公開されていなければ「まだ導入できない」と伝えて止まります。Windows では、各手順の「Windows の場合」を優先します。
 
 ## 1. 導入可能かどうか調べる
 
@@ -25,6 +25,15 @@ metadata:
 - **空き容量**：状態領域を置くディスク（既定はプロファイルホーム側）に **14 GiB 以上**の空き。必須モデル GGUF は 8,431,519,168 bytes、配布 ZIP と既定で入れる SenseVoice ASR 込みで約 8.63 GB。ビルド用の一時ファイルが別に要ります。`df -h` で確認します。
 - **空き RAM**：`free -h` の available を確認します。モデル重みの合計が約 8.4 GB のため、available がそれを下回る場合は導入不可の目安として止め、理由を伝えます（目安であり、実使用量は保証しません）。
 - **ビルド環境**：Git、CMake 3.22.1 以上、Ninja、CTest、C/C++ コンパイラー、`glslc`、Vulkan 開発用ヘッダー／ライブラリー、実行時の Vulkan ローダー (`libvulkan.so.1`) と GPU 用 ICD／ドライバー。不足していれば、揃える手段を確認してから進みます（資材準備の `--check` が自動で表示します）。
+
+**Windows の場合**は、上の代わりに PowerShell で次を確認します。ビルド環境は要りません。
+
+- **OS・CPU**：Windows の x64 版（`$env:PROCESSOR_ARCHITECTURE` が `AMD64`）。
+- **Python**：python.org か uv の x64 版 3.12〜3.14。`(Get-Command python).Source` が `WindowsApps` の下なら Microsoft Store 版なので使えません。別の Python を入れてよいか確認します。
+- **空き容量**：`Get-PSDrive C` の `Free` が 14 GiB 以上。
+- **空き RAM**：`(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory`（KB）が、モデル重みの約 8.4 GB を下回れば止めて伝えます。
+- **権限**：Gateway と準備のどちらも、管理者に昇格せずに動かします。
+- **GPU**：Vulkan に対応したディスプレイドライバー。CPU だけの構成は選べません。
 
 すべて満たせば次へ進みます。
 
@@ -131,6 +140,8 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 ```
 
 SenseVoice ASR は既定で入れます（ブラウザの音声認識が使えない端末でも発話を文字起こしできるようにするため）。入れない場合は `--with-asr` を外しますが、その場合はブラウザ音声認識に頼る形になります。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
+
+**Windows の場合**、4.3 と 4.4 は [運用手順の Windows の節](https://github.com/wararyo/hermes-irodori-talk/blob/main/docs/operations.md#windows)と同じ内容を、配置したプラグイン内の `docs/operations.md` で読んで行います。短い保存先を `state_dir` に設定し、`--build-native` は実行しません。4.6 以降のコマンドは、`h` を `hermes -p <プロファイル>` に読み替えれば同じです。
 
 ### 4.5 表情画像を作る（希望した場合）
 

@@ -1,6 +1,6 @@
 # ネイティブ実行の上流とセットアップ
 
-対象は **Linux x86_64、glibc 2.34 以降、標準の CPython 3.12–3.14**（`venv` / `ensurepip` 付き。free-threaded 版を除く）。Gateway の Python 環境とは分離する。Vulkan 版が通常の構成。CPU 版はモデルなしのビルド・ABI 検証用で、実通話の対応を意味しない。Docker や Torch は使わず、システムパッケージを自動インストールしない。Windows x64 は[資材の準備だけ](#windows-x64準備のみ)に対応し、常駐はまだできない。
+対象は **Linux x86_64、glibc 2.34 以降、標準の CPython 3.12–3.14**（`venv` / `ensurepip` 付き。free-threaded 版を除く）。Gateway の Python 環境とは分離する。Vulkan 版が通常の構成。CPU 版はモデルなしのビルド・ABI 検証用で、実通話の対応を意味しない。Docker や Torch は使わず、システムパッケージを自動インストールしない。Windows x64 は[資材の準備だけ](#windows-x64)に対応し、常駐はまだできない。
 
 ## 準備コマンド
 
@@ -40,9 +40,9 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 
 llama の backend ディレクトリは `<state>/runtime/lib`。共有ライブラリーの SONAME 名を同じディレクトリに置き、`$ORIGIN` の RUNPATH を使う。speech は `SPEECH_MODEL_DIR=<state>/models/speech`（絶対パス）、`SPEECH_NO_UPDATE_CHECK=1`、モデル名 **`irodori-tts-v5-pdd2:f16`**、`--codec-decoder w384-48k`。修飾子なしの `irodori-tts-v5-pdd2` は **Q8_0** を選び、未取得なら speech.cpp が暗黙に取りに行く。`SPEECH_NO_UPDATE_CHECK` は更新確認だけを止めるため、起動前に必ず F16 のキャッシュ不足を検知して停止する。旧コンテナーのモデルやユーザー状態からは自動移行しない。
 
-## Windows x64（準備のみ）
+## Windows x64
 
-`scripts/setup_runtime.py` の各操作は Windows でも同じ引数で使える。**Gateway からの起動、所有者チャネル、制御ソケットへの接続は未実装**で、プラグインを有効にしても音声ランタイムは動かない。
+`scripts/setup_runtime.py` の各操作は Windows でも同じ引数で使える。導入から起動までの流れは [Windows の導入手順](operations.md#windows)。
 
 ```powershell
 py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
@@ -63,6 +63,17 @@ py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 <state>/runtime/bin/{speech.exe,ggml*.dll}
 <state>/runtime/lib/{duplex.dll,llama.dll,mtmd.dll,ggml*.dll,libomp.dll}
 ```
+
+### 常駐の仕組み
+
+保証する内容は Linux と同じで、使う OS の機能が違う。
+
+- **親の終了**: ランチャーは子を一時停止状態で起動し、ジョブオブジェクトに入れてから動かす。ランチャーがどう終わっても、カーネルが子孫をすべて終了させる。Gateway の終了は、ループバックのソケットの切断で知る。
+- **venv の `python.exe`**: 本物の Python を別のプロセスとして起動し、それがジョブから外れることがある。ランチャーは、子の Python を直接起動する。
+- **ポート**: `SO_EXCLUSIVEADDRUSE` で確保する。`SO_REUSEADDR` は、使用中のポートを重ねて確保できてしまうため使わない。待受の持ち主は `GetExtendedTcpTable` で確かめる。確保できないとき、動いているプロセスの待受が見つかれば設定の競合として止まり、見つからなければ一時的な失敗として間隔を空けて再試行する。OS が予約した範囲のポートを設定した場合も再試行を続けるので、ログに `temporarily unavailable` が繰り返し出たらポートを変える。
+- **停止**: 子に穏やかな終了を求める手段がないため、すぐに強制終了する。
+- **Gateway の制御チャネル**: Hermes が `HERMES_HOME` ごとに作る名前付きパイプを使う。要求を送る前に、相手のプロセスが同じユーザーで、こちらより高い権限（管理者）で動いていないことを確かめる。
+- **トークン、ログ、ロック**: 本人・SYSTEM・Administrators だけが読み書きできる ACL を付けて作る。ほかのユーザーが読める既存のファイルは使わない。
 
 ### `duplex.dll` の配布物を更新する
 

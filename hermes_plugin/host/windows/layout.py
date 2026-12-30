@@ -1,4 +1,6 @@
 """Windows 版の資材のファイル名と配置。パスは状態ディレクトリからの相対で、区切りは / に統一する。"""
+import os
+
 SHIM = "duplex.dll"
 # llama.cpp は固定ソースと同じコミットの公式ビルド (b13642) を使う。shim は、固定版が artifacts.toml にあれば
 # それを取得し、なければビルドする。
@@ -24,6 +26,14 @@ PYTHON = "runtime/venv/Scripts/python.exe"
 CORE_REQUIREMENTS = "runtime/requirements-linux.txt"
 ASR_REQUIREMENTS = "runtime/requirements-sensevoice-linux.txt"
 NO_COMMANDS = ""
+COMMAND_PATH = ""
+# CreateProcess は PATH が空でも System32 の curl.exe を見つける。つながらないプロキシを指定して通信させない。
+NO_DOWNLOADS = {name: "http://127.0.0.1:1" for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")} | {"NO_PROXY": ""}
+
+
+def system_env():
+    """親の環境変数を引き継がない子にも、OS が必要とするもの。SystemRoot がないと Winsock を使えない。"""
+    return {"SYSTEMROOT": os.environ["SYSTEMROOT"]}
 
 
 def library_path(_relative):

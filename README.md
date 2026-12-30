@@ -1,6 +1,6 @@
 # Hermes Irodori Talk
 
-Hermes Agent と声で会話するための開発中のプロジェクトです。相槌・割り込みの判断と音声合成は Linux ホストで行い、マイクと再生にはブラウザを使う設計です。クライアントは **PWA のみ**で、Android アプリや APK は含みません。
+Hermes Agent と声で会話するための開発中のプロジェクトです。相槌・割り込みの判断と音声合成は Linux または Windows のホストで行い、マイクと再生にはブラウザを使う設計です。クライアントは **PWA のみ**で、Android アプリや APK は含みません。
 
 ## 開発版の状態
 
@@ -15,7 +15,7 @@ Hermes Agent と声で会話するための開発中のプロジェクトです�
 
 固定版の導入には、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) に案内された検証済みの完全な40桁のコミットID（SHA-1）が必要です。`main`、タグ名、短縮IDでは代用しません。一般向けリリースが出るまでは、[導入スキル](skills/hermes-irodori-talk-install/SKILL.md)と[運用手順](docs/operations.md)は開発時の参考資料です。
 
-音声ホストの対象は Linux x86_64（glibc 2.34 以上）、標準 CPython **3.12–3.14**（`venv`／`ensurepip` 付き）、Vulkan と実行ユーザーの render デバイス権限です。音声ランタイムの Python は Gateway の環境とは別です。Hermes Agent 本体は[公式の導入要件](https://hermes-agent.nousresearch.com/docs/user-guide/installation/#prerequisites)を参照してください。通常のネイティブ検証には同じホスト・プロファイルの managed Gateway を使います。
+音声ホストの対象は Linux x86_64（glibc 2.34 以上）と Windows x64、標準 CPython **3.12–3.14**（`venv`／`ensurepip` 付き）、Vulkan（Linux では実行ユーザーの render デバイス権限も）です。Windows 対応は `0.1.1` より後の版からで、[Windows の導入手順](docs/operations.md#windows)が別にあります。音声ランタイムの Python は Gateway の環境とは別です。Hermes Agent 本体は[公式の導入要件](https://hermes-agent.nousresearch.com/docs/user-guide/installation/#prerequisites)を参照してください。通常のネイティブ検証には同じホスト・プロファイルの managed Gateway を使います。
 
 通常の Vulkan 構成では配布 ZIP と必須モデルだけで約 8.5 GB、初回の空き容量の目安は 14 GiB 以上です。プラグインの配置、資材の取得、常駐の起動は別の手順で、モデルは同梱していません。待機中・ピーク時の VRAM／共有メモリー使用量は未計測です。待受は既定でループバックのみで、PWA 自体にログインはありません。[上流と資材準備](docs/upstream.md)・[プライバシーと公開範囲](docs/privacy.md)を確認してください。
 
