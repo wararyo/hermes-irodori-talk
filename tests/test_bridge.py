@@ -33,6 +33,20 @@ for wait, event in json.loads(sys.argv[1]):
 TOOL, DONE = {"type": "tool_use", "name": "web"}, {"type": "tool_result", "name": "web"}
 
 
+# Gateway が返す添付のパス。OS に合った絶対パスにする
+PHOTO = str(ROOT / "photo.jpg")
+
+
+def readable_by_others(path, allowed):
+    """ほかのユーザーが読めるかどうかを変える。"""
+    if sys.platform == "win32":
+        users = "*S-1-5-32-545"
+        change = f"/grant {users}:(R)" if allowed else f"/remove {users}"
+        assert os.system(f'icacls "{path}" {change} >nul') == 0  # subprocess は fixture が差し替えている
+    else:
+        path.chmod(0o644 if allowed else 0o600)
+
+
 def text(t):
     return {"type": "text", "text": t}
 
@@ -279,7 +293,7 @@ class FakeHermes:
                 if not described:
                     await ws.send_json({"id": q["id"], "error": {"message": "runtime not described"}})
                     continue
-                result = {"attached": True, "path": "/fixture/photo.jpg", "mime": "image/jpeg"}
+                result = {"attached": True, "path": PHOTO, "mime": "image/jpeg"}
             elif q["method"] == "session.create":
                 result = {"session_id": "live1", "stored_session_id": "s1"}
             elif q["method"] == "session.resume":
@@ -332,7 +346,13 @@ class ManagedGatewayFixture:
                 self.wfile.write(json.dumps({"ok": True, "protocol": 1,
                                              "id": request["id"], "result": result}).encode() + b"\n")
 
-        path = Path(home or self.env["HERMES_HOME"]) / "gateway.sock"
+        home = Path(home or self.env["HERMES_HOME"])
+        if sys.platform == "win32":
+            from tests.fixtures.windows_pipe import PipeServer
+            server = PipeServer(home, Control)
+            self.addCleanup(server.close)
+            return
+        path = home / "gateway.sock"
         server = self.contexts.enter_context(socketserver.UnixStreamServer(str(path), Control))
         path.chmod(0o600)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
@@ -346,7 +366,7 @@ class ManagedGatewayFixture:
         self.addCleanup(gw.close)
 
 
-@unittest.skipUnless(sys.platform == "linux", "managed attach uses Linux peer credentials")
+@unittest.skipUnless(sys.platform in ("linux", "win32"), "managed attach uses OS peer credentials")
 class ManagedGatewayTest(ManagedGatewayFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -500,7 +520,7 @@ class ManagedGatewayTest(ManagedGatewayFixture, unittest.TestCase):
         self.assertEqual(self.b.ask_hermes("続き", emit=self.events.append), "続き。")
         self.assertEqual([m for m, _ in self.hermes.calls], ["runtime.describe", "session.create", "image.attach_bytes",
                                                              "prompt.submit", "prompt.submit"])
-        self.assertEqual(self.hermes.calls[-2][1]["attachments"], [{"path": "/fixture/photo.jpg", "mime": "image/jpeg"}])
+        self.assertEqual(self.hermes.calls[-2][1]["attachments"], [{"path": PHOTO, "mime": "image/jpeg"}])
         self.assertNotIn("attachments", self.hermes.calls[-1][1])
 
     def test_native_will_not_spawn_hermes_even_if_legacy_fallback_is_allowed(self):
@@ -555,12 +575,12 @@ class ManagedGatewayTest(ManagedGatewayFixture, unittest.TestCase):
                 return conn.getresponse().status
         self.assertEqual(post(), 401)
         self.b.TOKEN_FILE.write_text("")
-        self.b.TOKEN_FILE.chmod(0o600)
+        readable_by_others(self.b.TOKEN_FILE, False)
         self.assertEqual(post(), 401)
         self.b.TOKEN_FILE.write_text("fixture-value\n")
-        self.b.TOKEN_FILE.chmod(0o644)
+        readable_by_others(self.b.TOKEN_FILE, True)
         self.assertEqual(post("fixture-value"), 401)
-        self.b.TOKEN_FILE.chmod(0o600)
+        readable_by_others(self.b.TOKEN_FILE, False)
         self.assertEqual(post("wrong"), 401)
         self.assertEqual(post("fixture-value"), 200)
         self.assertEqual(seen, [True])

@@ -6,7 +6,7 @@
 | --- | --- |
 | Hermes Agent | `v1.1.1` のローカル Git ビルド `4f19896848cf` で CLI、隔離ホームへの先読み込み、実 SDK の `ctx.state.data_dir` を確認。無効のままの固定版インストールは、以前の候補から作ったローカル Git フィクスチャでのみ検証。現在の開発版の公開先からのインストール、別の Hermes 版、Desktop の導入導線は未検証。 |
 | Gateway | 同一ホスト・同一プロファイルを提供する managed Gateway が必要。`identify` の runtime protocol 1 と `session-authority-v1`、`runtime.describe` の `durable-admission-v1`、画像の明示添付を使う。[ブリッジ実装](../app/bridge.py)参照。音声からの委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送る。ブリッジにツールごとの例外はなく、通常の承認ポリシーで実行できる操作だけが通り、人の承認が必要な操作は拒否される。Gateway の改変は不要。`hermes chat` への代替経路は使わない。 |
-| 音声ホスト | Linux x86_64、glibc 2.34 以上、標準 CPython 3.12–3.14（`venv` / `ensurepip` 付き）、Vulkan と実行ユーザーの render デバイス権限が必要。ビルド環境、固定資材、ドライバーの条件は [上流とセットアップ](upstream.md)。CPU 版はビルド・ABI 検証用。Windows x64 は資材の準備と常駐の仕組みまで実装し、Gateway への接続が未実装のため、まだ起動しない。Windows、macOS、ARM、CPU だけでの実通話を案内しない。 |
+| 音声ホスト | Linux x86_64、glibc 2.34 以上、標準 CPython 3.12–3.14（`venv` / `ensurepip` 付き）、Vulkan と実行ユーザーの render デバイス権限が必要。ビルド環境、固定資材、ドライバーの条件は [上流とセットアップ](upstream.md)。CPU 版はビルド・ABI 検証用。Windows x64 は準備・常駐・Gateway への接続まで実装したが、プラグインとしての通しの確認が済んでいないため、まだ起動しない。Windows、macOS、ARM、CPU だけでの実通話を案内しない。 |
 | GPU と実通話 | モデルを使わないテストで配線を確認。Vulkan での実モデルのロード、相槌・割り込み・合成を含む実通話、待機中・ピーク時の VRAM／共有メモリーは未検証。モデルファイル容量を必要 GPU メモリーとして扱わない。 |
 | クライアント | 配布候補は PWA のみ。WebSocket v2 とマイク・カメラ等のブラウザ権限が必要。ホストでのループバックか、許可した端末だけがアクセスできる HTTPS を使う。PWA シェルのテストはブラウザ各機種での通話保証ではない。 |
 

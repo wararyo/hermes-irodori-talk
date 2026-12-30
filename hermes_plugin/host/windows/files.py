@@ -5,6 +5,7 @@
 import ctypes
 import os
 import stat
+import time
 from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
@@ -63,19 +64,25 @@ def _sid_text(sid):
         kernel.LocalFree(text)
 
 
-@lru_cache(maxsize=None)
-def _user_sid():
+def process_user(process=None):
+    """プロセス (省略時は自分) の (ユーザーの SID, 管理者に昇格しているか)。"""
     from ctypes import wintypes as w
     security, kernel = _api()
-    token, size = w.HANDLE(), w.DWORD()
-    _check(security.OpenProcessToken(kernel.GetCurrentProcess(), 0x8, ctypes.byref(token)))  # TOKEN_QUERY
+    token, size, elevated = w.HANDLE(), w.DWORD(), w.DWORD()
+    _check(security.OpenProcessToken(process or kernel.GetCurrentProcess(), 0x8, ctypes.byref(token)))  # TOKEN_QUERY
     try:
+        _check(security.GetTokenInformation(token, 20, ctypes.byref(elevated), 4, ctypes.byref(size)))  # TokenElevation
         security.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
         data = ctypes.create_string_buffer(size.value)
         _check(security.GetTokenInformation(token, 1, data, size, ctypes.byref(size)))
-        return _sid_text(ctypes.cast(data, ctypes.POINTER(ctypes.c_void_p))[0])
+        return _sid_text(ctypes.cast(data, ctypes.POINTER(ctypes.c_void_p))[0]), bool(elevated.value)
     finally:
         kernel.CloseHandle(token)
+
+
+@lru_cache(maxsize=None)
+def _user_sid():
+    return process_user()[0]
 
 
 def _security(target):
@@ -185,6 +192,18 @@ def open_private(path, flags):
         raise
     os.close(fd)
     raise PermissionError("unsafe private file")
+
+
+def while_shared(action):
+    """ほかのプロセスが読んでいる間は、置き換えも削除も拒否される。一瞬のことなので、少しだけ待つ。"""
+    until = time.monotonic() + .5
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(.01)
 
 
 def set_mode(_fd, _mode):

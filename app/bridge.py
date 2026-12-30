@@ -288,14 +288,14 @@ def _write_deadline(sid, target, deep, limit):
     try:
         tmp = _DEADLINE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.replace(_DEADLINE_FILE)
+        files.while_shared(lambda: tmp.replace(_DEADLINE_FILE))
     except OSError:
         pass
 
 
 def _clear_deadline():
     try:
-        _DEADLINE_FILE.unlink()
+        files.while_shared(_DEADLINE_FILE.unlink)
     except OSError:
         pass
 

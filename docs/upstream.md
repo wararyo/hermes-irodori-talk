@@ -40,9 +40,9 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 
 llama の backend ディレクトリは `<state>/runtime/lib`。共有ライブラリーの SONAME 名を同じディレクトリに置き、`$ORIGIN` の RUNPATH を使う。speech は `SPEECH_MODEL_DIR=<state>/models/speech`（絶対パス）、`SPEECH_NO_UPDATE_CHECK=1`、モデル名 **`irodori-tts-v5-pdd2:f16`**、`--codec-decoder w384-48k`。修飾子なしの `irodori-tts-v5-pdd2` は **Q8_0** を選び、未取得なら speech.cpp が暗黙に取りに行く。`SPEECH_NO_UPDATE_CHECK` は更新確認だけを止めるため、起動前に必ず F16 のキャッシュ不足を検知して停止する。旧コンテナーのモデルやユーザー状態からは自動移行しない。
 
-## Windows x64（Gateway 接続は未実装）
+## Windows x64（未公開）
 
-`scripts/setup_runtime.py` の各操作は Windows でも同じ引数で使える。音声ランタイムの起動・監視・停止も実装しているが、**Hermes Gateway の制御チャネルへの接続は未実装**で、委譲ができない。そのため、プラグインを有効にしても音声ランタイムはまだ動かない。
+`scripts/setup_runtime.py` の各操作は Windows でも同じ引数で使える。音声ランタイムの常駐と Hermes Gateway への接続も実装している。ただし、**プラグインとしての通しの確認が済むまで無効にしてある**ため、プラグインを有効にしても音声ランタイムはまだ動かない。
 
 ```powershell
 py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
@@ -72,6 +72,7 @@ py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 - **venv の `python.exe`**: 本物の Python を別のプロセスとして起動し、それがジョブから外れることがある。ランチャーは、子の Python を直接起動する。
 - **ポート**: `SO_EXCLUSIVEADDRUSE` で確保する。`SO_REUSEADDR` は、使用中のポートを重ねて確保できてしまうため使わない。待受の持ち主は `GetExtendedTcpTable` で確かめる。
 - **停止**: 子に穏やかな終了を求める手段がないため、すぐに強制終了する。
+- **Gateway の制御チャネル**: Hermes が `HERMES_HOME` ごとに作る名前付きパイプを使う。要求を送る前に、相手のプロセスが同じユーザーで、こちらより高い権限（管理者）で動いていないことを確かめる。
 - **トークン、ログ、ロック**: 本人・SYSTEM・Administrators だけが読み書きできる ACL を付けて作る。ほかのユーザーが読める既存のファイルは使わない。
 
 ### `duplex.dll` の配布物を更新する

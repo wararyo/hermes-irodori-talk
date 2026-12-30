@@ -10,7 +10,7 @@ from unittest import mock
 from tests.test_bridge import ManagedGatewayFixture, complete, load_bridge, result
 
 
-@unittest.skipUnless(sys.platform == "linux", "managed attach uses Linux peer credentials")
+@unittest.skipUnless(sys.platform in ("linux", "win32"), "managed attach uses OS peer credentials")
 class VoicePolicyTest(ManagedGatewayFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
