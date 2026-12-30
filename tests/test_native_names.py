@@ -31,6 +31,33 @@ class NativeNamesTest(unittest.IsolatedAsyncioTestCase):
             _, (_, _, server) = make_roles(launcher_env(load_settings({}.get, state), state))
         self.assertNotIn('IRODORI_TALK_ASR_MODEL_DIR', server.env)
 
+    def test_bundled_mizuha_is_the_default_voice_and_faces(self):
+        from hermes_plugin.native import ROOT, make_roles
+        from hermes_plugin.runtime import RuntimeLayout, launcher_env
+        from hermes_plugin.settings import load_settings
+
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.object(RuntimeLayout, 'validate', return_value=None):
+            _, (speech, _, server) = make_roles(launcher_env(load_settings({}.get, state), state))
+        bundled_voice = ROOT / 'assets/mizuha/sample_voice.voice.gguf'
+        self.assertTrue(bundled_voice.is_file() and bundled_voice.stat().st_size > 0)
+        self.assertIn(f'sample_voice={bundled_voice}', speech.argv)
+        faces = Path(server.env['IRODORI_TALK_PERSONA_FACES'])
+        self.assertEqual(faces, ROOT / 'assets/mizuha/faces')
+        for tag in ('neutral', 'happy', 'laugh', 'shy', 'surprised', 'sad', 'angry', 'thinking', 'troubled', 'sleepy'):
+            self.assertTrue(list(faces.glob(tag + '.*')), tag)
+
+    def test_state_faces_win_over_bundled(self):
+        from hermes_plugin.native import make_roles
+        from hermes_plugin.runtime import RuntimeLayout, launcher_env
+        from hermes_plugin.settings import load_settings
+
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (state / 'faces').mkdir()
+        with patch.object(RuntimeLayout, 'validate', return_value=None):
+            _, (_, _, server) = make_roles(launcher_env(load_settings({}.get, state), state))
+        self.assertEqual(server.env['IRODORI_TALK_PERSONA_FACES'], str(state / 'faces'))
+
     async def test_settings_and_health_reach_the_actual_server(self):
         from hermes_plugin.native import _healthy, make_roles
         from hermes_plugin.runtime import RuntimeLayout, launcher_env

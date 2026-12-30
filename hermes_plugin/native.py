@@ -51,6 +51,10 @@ def make_roles(env):
     """音声合成には Hermes のホームすら渡さず、speech.cpp の curl 解決も禁止する。"""
     state, models, profile = (Path(env[key]) for key in ("IRODORI_TALK_LAUNCH_STATE_DIR", "IRODORI_TALK_LAUNCH_MODEL_DIR", "HERMES_HOME"))
     voice = env["IRODORI_TALK_LAUNCH_VOICE_SAMPLE"]
+    if not voice:
+        bundled_voice = ROOT / "assets/mizuha/sample_voice.voice.gguf"
+        if bundled_voice.is_file():
+            voice = str(bundled_voice)
     ports = {name: int(env[f"IRODORI_TALK_LAUNCH_{name.upper()}_PORT"]) for name in ("http", "bridge", "speech")}
     options = load_settings({"state_dir": str(state), "model_dir": str(models), "voice_sample": voice,
                              **{key + "_port": value for key, value in ports.items()}}.get, state)
@@ -85,6 +89,8 @@ def make_roles(env):
         server["IRODORI_TALK_ASR_MODEL_DIR"] = str(asr)
     if (state / "faces").is_dir():
         server["IRODORI_TALK_PERSONA_FACES"] = str(state / "faces")
+    elif (ROOT / "assets/mizuha/faces").is_dir():
+        server["IRODORI_TALK_PERSONA_FACES"] = str(ROOT / "assets/mizuha/faces")
     bridge = {**child_base, "HERMES_HOME": str(profile), "IRODORI_TALK_MANAGED": "1", "IRODORI_TALK_NATIVE_MANAGED": "1",
               "IRODORI_TALK_BRIDGE_BASE": str(state), "IRODORI_TALK_BRIDGE_BIND": HOST,
               "IRODORI_TALK_BRIDGE_PORT": str(ports["bridge"]), "IRODORI_TALK_BRIDGE_TOKEN_FILE": token}
