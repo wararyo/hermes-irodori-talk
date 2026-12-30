@@ -36,6 +36,7 @@ def _kernel():
             ("IsProcessInJob", w.BOOL, [w.HANDLE, w.HANDLE, ctypes.POINTER(w.BOOL)]),
             ("GetCurrentProcess", w.HANDLE, []),
             ("OpenProcess", w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]),
+            ("WaitForSingleObject", w.DWORD, [w.HANDLE, w.DWORD]),
             ("TerminateProcess", w.BOOL, [w.HANDLE, w.UINT]),
             ("CloseHandle", w.BOOL, [w.HANDLE])):
         function = getattr(kernel, name)
@@ -49,7 +50,11 @@ def _check(ok):
 
 
 def bind(host, port):
-    """待受前のソケットを返す。使用中なら EADDRINUSE の OSError。"""
+    """待受前のソケットを返す。
+
+    動いているプロセスが使っていれば EADDRINUSE の OSError。それを確認できなければ、前回の子の
+    終了待ちなど一時的な失敗とみなして BlockingIOError。
+    """
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         # Windows の SO_REUSEADDR は、使用中のポートを重ねて確保できてしまう。逆に、重ねられるのを防ぐ。
@@ -58,9 +63,11 @@ def bind(host, port):
         return sock
     except OSError as error:
         sock.close()
-        if error.errno == errno.EACCES:  # 相手が排他で使っているか、OS が予約した範囲
-            raise OSError(errno.EADDRINUSE, "port is in use or reserved") from None
-        raise
+        if error.errno not in (errno.EADDRINUSE, errno.EACCES):  # EACCES は、相手の排他か OS の予約
+            raise
+        if _in_use(host, port):
+            raise OSError(errno.EADDRINUSE, "port is in use") from None
+        raise BlockingIOError(errno.EAGAIN, "port is temporarily unavailable") from None
 
 
 def _listener_pids(host, port):
@@ -77,6 +84,26 @@ def _listener_pids(host, port):
     rows = (_TcpRow * w.DWORD.from_buffer(table).value).from_buffer(table, ctypes.sizeof(w.DWORD))
     address = socket.inet_aton(host)
     return {row.pid for row in rows if bytes(row.address) == address and int.from_bytes(row.port[:2], "big") == port}
+
+
+def _in_use(host, port):
+    """待受ソケットを作ったプロセスが、今も動いているか。
+
+    引き継がれたソケットは、作った側が終了してもその PID で一覧に残る。前回のランチャーの分は数えない。
+    """
+    # 全アドレスでの待受 (IPv6 との兼用も含む) は 0.0.0.0 として現れる。
+    return any(_running(pid) for address in (host, "0.0.0.0") for pid in _listener_pids(address, port))
+
+
+def _running(pid):
+    kernel = _kernel()
+    handle = kernel.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: その PID はもうない
+    try:
+        return kernel.WaitForSingleObject(handle, 0) != 0  # 終了済みでも、ハンドルが残る間は開ける
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def is_listening(pid, host, port):

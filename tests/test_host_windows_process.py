@@ -64,6 +64,75 @@ class WindowsRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
         self.assertFalse(self.process.is_listening(os.getpid(), '127.0.0.1', port))
 
+    def test_running_listener_is_a_conflict_whatever_address_it_uses(self):
+        port = ephemeral_ports()[0]
+        for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET, '0.0.0.0'), (socket.AF_INET6, '::')):
+            with self.subTest(address=address), socket.socket(family) as other:
+                if family == socket.AF_INET6:
+                    other.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                other.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                other.bind((address, port))
+                other.listen()
+                with self.assertRaises(OSError) as caught:
+                    self.process.bind('127.0.0.1', port)
+                self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+
+    def test_listener_left_by_a_dead_launcher_is_temporary(self):
+        """前回のランチャーが作った待受を、子だけがまだ持っている。"""
+        port = ephemeral_ports()[0]
+        script = """if True:
+            import subprocess, sys
+            from hermes_plugin.host import process
+            listener = process.bind('127.0.0.1', int(sys.argv[1]))
+            listener.listen()
+            listener.set_inheritable(True)
+            info = subprocess.STARTUPINFO(lpAttributeList={'handle_list': [listener.fileno()]})
+            child = subprocess.Popen([sys._base_executable, '-c', 'import time; time.sleep(60)'], startupinfo=info,
+                                     creationflags=subprocess.DETACHED_PROCESS)
+            print(child.pid)
+        """
+        # python.exe の中継は、終了時に孫も終わらせるので使わない。
+        done = subprocess.run([sys._base_executable, '-c', script, str(port)], cwd=ROOT, capture_output=True,
+                              text=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        left = Watched(int(done.stdout))
+        try:
+            self.assertTrue(self.process._listener_pids('127.0.0.1', port))
+            with self.assertRaises(BlockingIOError):
+                self.process.bind('127.0.0.1', port)
+        finally:
+            left.close()
+        deadline = time.monotonic() + 5
+        while True:  # 強制終了は少し遅れて完了する
+            try:
+                self.process.bind('127.0.0.1', port).close()
+                break
+            except BlockingIOError:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+
+    async def test_supervisor_recovers_once_the_port_is_released(self):
+        from hermes_plugin.host import layout
+        from hermes_plugin.supervisor import Supervisor
+        ports = ephemeral_ports()
+        for index in (0, 2):  # speech の事前確認と、server の予約
+            with self.subTest(port=index):
+                holder = self.process.bind('127.0.0.1', ports[index])  # 確保だけして待ち受けない
+                self.addCleanup(holder.close)
+                supervisor = Supervisor([sys.executable, str(FIXTURE), 'launch', str(self.root), 'serve', *map(str, ports)],
+                                        cwd=ROOT, env=layout.system_env(), startup_grace=20, health_interval=.05,
+                                        retry_delays=(.1,))
+                self.addAsyncCleanup(supervisor.stop)
+                supervisor.start()
+                for wanted in ('retrying', 'ready'):
+                    deadline = time.monotonic() + 30
+                    while supervisor.state != wanted:
+                        self.assertLess(time.monotonic(), deadline, supervisor.state)
+                        self.assertNotEqual(supervisor.state, 'failed')
+                        await asyncio.sleep(.01)
+                    holder.close()
+                await supervisor.stop()
+
     def test_port_is_reusable_after_its_connections_are_dropped(self):
         port = ephemeral_ports()[0]
         for _ in range(3):

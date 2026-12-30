@@ -22,6 +22,7 @@ HOST = "127.0.0.1"
 owner_socket = channel.owner_socket
 ROLES = ("speech", "bridge", "server")
 DIAGNOSTICS = frozenset({"state directory is locked", "configured loopback port is occupied",
+                         "configured loopback port is temporarily unavailable; retrying",
                          "invalid bridge token file", "required native runtime files are unavailable",
                          "native child could not start; see the role log", "could not initialize native runtime",
                          "native descendants did not exit within the shutdown budget",
@@ -29,7 +30,11 @@ DIAGNOSTICS = frozenset({"state directory is locked", "configured loopback port 
 
 
 class Conflict(RuntimeError):
-    pass
+    """設定を直すまで解消しない。再試行しない。"""
+
+
+class Unavailable(RuntimeError):
+    """時間を置けば解消しうる。監督側が間隔を空けて再試行する。"""
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,8 @@ def _listener(port, *, listen=False):
             sock = stack.enter_context(process.bind(HOST, port))
             if listen:
                 sock.listen(64)
+        except BlockingIOError:
+            raise Unavailable("configured loopback port is temporarily unavailable; retrying") from None
         except OSError as error:
             if error.errno == errno.EADDRINUSE:
                 raise Conflict("configured loopback port is occupied") from None
@@ -237,6 +244,9 @@ def run(state, roles, owner):
     except Conflict as error:
         print(str(error), file=sys.stderr, flush=True)
         return CONFIG_EXIT
+    except Unavailable as error:
+        print(str(error), file=sys.stderr, flush=True)
+        return 1
     except (OSError, ValueError):
         print("could not initialize native runtime", file=sys.stderr, flush=True)
         return CONFIG_EXIT
