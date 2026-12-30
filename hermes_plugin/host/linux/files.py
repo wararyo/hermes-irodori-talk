@@ -7,6 +7,10 @@ from pathlib import Path
 
 from .layout import VULKAN_LOADER
 
+DEVICES_TITLE = "Vulkan renderD* (effective read/write; no device opened)"
+DEVICES_UNUSABLE = "permission denied"
+DEVICES_REQUIRED = "no renderD* device has effective read/write permission"
+
 
 def access(path, mode):
     return os.access(path, mode, effective_ids=True)

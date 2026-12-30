@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -11,8 +12,27 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from hermes_plugin.host import files as host_files, layout as host_layout
+
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = sys.platform == 'win32'
 SCRIPT = ROOT / 'scripts/setup_runtime.py'
+
+
+def share_writable(path, mode):
+    """ほかのユーザーにも書き込みを許す。"""
+    if WINDOWS:
+        subprocess.run(['icacls', path, '/grant', '*S-1-1-0:(M)'], check=True, capture_output=True)
+    else:
+        path.chmod(mode)
+
+
+def link_directory(link, target):
+    if WINDOWS:  # junction は symlink と違い、特権なしで作れる。
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 class CliTests(unittest.TestCase):
@@ -26,7 +46,7 @@ class CliTests(unittest.TestCase):
             result = self.cli(state, '--check')
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('gemma-4-E4B-it-Q4_0.gguf', result.stdout)
-            self.assertIn('renderD', result.stdout)
+            self.assertIn(host_files.DEVICES_TITLE, result.stdout)
             self.assertFalse(state.exists())
 
     def test_apply_requires_an_explicit_operation(self):
@@ -81,7 +101,7 @@ class SetupTests(unittest.TestCase):
 
     def test_group_writable_state_is_rejected_by_check_and_apply(self):
         from contextlib import redirect_stderr
-        self.state.chmod(0o770)
+        share_writable(self.state, 0o770)
         for flags in (['--check'], ['--apply', '--download-models']):
             errors = io.StringIO()
             with redirect_stderr(errors), patch.object(self.setup, 'download', side_effect=AssertionError('download')):
@@ -102,7 +122,7 @@ class SetupTests(unittest.TestCase):
         stage.mkdir()
         for marker, identity, files in [
             (self.setup.NATIVE_MARKER, self.setup.native_identity(backend), self.setup.native_files(backend)),
-            (self.setup.SPEECH_MARKER, assets[f'speech_{backend}'].sha256, self.setup.installed_files(self.setup.SPEECH_FILES)),
+            (self.setup.SPEECH_MARKER, self.setup.speech_asset(backend, assets).sha256, self.setup.installed_files(self.setup.SPEECH_FILES)),
             (self.setup.ASR_MARKER, assets['sensevoice'].sha256, self.setup.installed_files(self.setup.ASR_FILES)),
         ]:
             for name, mode in files.items():
@@ -118,7 +138,7 @@ class SetupTests(unittest.TestCase):
         venv = python.parent.parent
         (venv / 'pyvenv.cfg').write_text('include-system-site-packages = false\nversion = 3.12.0\n')
         for name, pinned in self.setup.requirements(with_asr).items():
-            site = venv / 'lib/python3.12/site-packages'
+            site = self.state / host_layout.site_packages('3.12')
             meta = site / f'{name}-{pinned}.dist-info'
             meta.mkdir(mode=0o700, parents=True)
             (meta / 'METADATA').write_text(f'Name: {name}\nVersion: {pinned}\n')
@@ -129,7 +149,9 @@ class SetupTests(unittest.TestCase):
         manifest['artifact'] = {name: vars(pin) for name, pin in assets.items()}
         self.enterContext(patch.object(runtime, 'manifest_data', return_value=manifest))
         self.enterContext(patch.object(runtime, 'vulkan_loader_available', return_value=True))
-        self.enterContext(patch.object(runtime, 'render_devices', return_value=[Path('/dev/null')]))
+        device = self.state / 'device'
+        device.touch()
+        self.enterContext(patch.object(runtime, 'render_devices', return_value=[device]))
         # Use setup's normal apply and publication, but no venv imports/downloads/builds on fixture bytes.
         with patch.object(self.setup, 'checked_run'):
             flags = ['--state-dir', str(self.state), '--apply', '--backend', backend,
@@ -147,13 +169,18 @@ class SetupTests(unittest.TestCase):
             return original(path, *args, **kwargs)
         with patch.object(Path, 'open', guard):
             layout.validate()
-            model.chmod(0o666)
+            share_writable(model, 0o666)
             with self.assertRaisesRegex(ValueError, 'model'):
                 layout.validate()
-            model.chmod(0o600)
+            if WINDOWS:
+                subprocess.run(['icacls', model, '/remove:g', '*S-1-1-0'], check=True, capture_output=True)
+                os.utime(model)  # st_ctime は作成日時なので、ACL だけの変更は残らない。
+            else:
+                model.chmod(0o600)
             with self.assertRaisesRegex(ValueError, 'model'):
                 layout.validate()
 
+    @unittest.skipIf(WINDOWS, 'speech.cpp publishes only a Vulkan build for Windows')
     def test_cpu_preparation_and_missing_vulkan_prerequisites_are_rejected(self):
         layout = self.prepared_fixture('cpu')
         with self.assertRaisesRegex(ValueError, 'Vulkan'):
@@ -163,12 +190,12 @@ class SetupTests(unittest.TestCase):
         from hermes_plugin import runtime
         layout = self.prepared_fixture()
         with patch.object(runtime, 'render_devices', return_value=[self.state / 'missing-device']):
-            with self.assertRaisesRegex(ValueError, 'render'):
+            with self.assertRaisesRegex(ValueError, re.escape(host_files.DEVICES_REQUIRED)):
                 layout.validate()
         with patch.object(runtime, 'vulkan_loader_available', return_value=False):
-            with self.assertRaisesRegex(ValueError, 'libvulkan'):
+            with self.assertRaisesRegex(ValueError, re.escape(host_layout.VULKAN_LOADER)):
                 layout.validate()
-        (layout.lib / 'libggml-vulkan.so').unlink()
+        (layout.lib / host_layout.VULKAN_LIBRARY).unlink()
         with self.assertRaisesRegex(ValueError, 'Vulkan'):
             layout.validate()
 
@@ -186,7 +213,7 @@ class SetupTests(unittest.TestCase):
         env = runtime.launcher_env(layout.options, self.state)
         asr = 'IRODORI_TALK_ASR_MODEL_DIR'
         self.assertEqual(native.make_roles(env)[1][-1].env[asr], str(self.state / 'models/sensevoice'))
-        wheel_file = self.state / 'runtime/venv/lib/python3.12/site-packages/sherpa_onnx.py'
+        wheel_file = self.state / host_layout.site_packages('3.12') / 'sherpa_onnx.py'
         wheel_file.unlink()
         self.assertNotIn(asr, native.make_roles(env)[1][-1].env)
 
@@ -239,7 +266,12 @@ class SetupTests(unittest.TestCase):
         output.parent.mkdir(parents=True)
         target = self.state / 'unrelated'
         target.write_bytes(b'keep')
-        output.symlink_to(target)
+        try:
+            output.symlink_to(target)
+        except OSError as error:
+            if not WINDOWS:
+                raise
+            self.skipTest(f'symlinks need a privilege on Windows: {error}')
         selected = {'speech': ('runtime/bin/speech', 0o755)}
         with patch.object(self.setup, 'urlopen_https', side_effect=lambda *a, **k: Response(payload)):
             with self.assertRaisesRegex(self.setup.SetupError, 'symlink'):
@@ -258,17 +290,18 @@ class SetupTests(unittest.TestCase):
 
     def test_python_check_requires_venv_for_actual_interpreter_version(self):
         venv = self.state / 'runtime/venv'
-        interpreter = venv / 'bin/python'
+        interpreter = self.state / host_layout.PYTHON
         interpreter.parent.mkdir(parents=True)
         interpreter.write_text('fixture')
         interpreter.chmod(0o755)
-        packages = venv / 'lib/python3.12/site-packages'
+        packages = self.state / host_layout.site_packages('3.12')
         for name, version in self.setup.requirements(False).items():
             metadata = packages / f'{name}-{version}.dist-info/METADATA'
             metadata.parent.mkdir(parents=True)
             metadata.write_text(f'Name: {name}\nVersion: {version}\n')
         (venv / 'pyvenv.cfg').write_text('include-system-site-packages = false\nversion = 3.14.0\n')
-        self.assertFalse(self.setup.python_ready(self.state, False))
+        if not WINDOWS:  # Windows の site-packages は Python の版ごとに分かれない。
+            self.assertFalse(self.setup.python_ready(self.state, False))
         (venv / 'pyvenv.cfg').write_text('include-system-site-packages = false\nversion = 3.12.0\n')
         self.assertTrue(self.setup.python_ready(self.state, False))
 
@@ -286,7 +319,7 @@ class SetupTests(unittest.TestCase):
     def test_installed_model_must_not_be_writable_by_other_users(self):
         self.dest.parent.mkdir()
         self.dest.write_bytes(self.data)
-        self.dest.chmod(0o666)
+        share_writable(self.dest, 0o666)
         self.assertFalse(self.setup.matches(self.dest, self.asset.size, self.asset.sha256))
 
     def test_download_is_verified_before_becoming_visible_and_idempotent(self):
@@ -338,7 +371,7 @@ class SetupTests(unittest.TestCase):
     def test_symlinked_download_parent_is_not_followed(self):
         outside = self.state / 'other'
         outside.mkdir()
-        self.dest.parent.symlink_to(outside, target_is_directory=True)
+        link_directory(self.dest.parent, outside)
         with self.assertRaisesRegex(self.setup.SetupError, 'symlink'):
             self.setup.download(self.state, self.asset, opener=lambda *a, **k: self.fail('network'))
         self.assertEqual(list(outside.iterdir()), [])
@@ -362,7 +395,8 @@ class SetupTests(unittest.TestCase):
         self.setup.extract_selected(archive, 'zip', stage, {'package/speech': ('bin/speech', 0o755)}, 1024)
         binary = stage / 'bin/speech'
         self.assertEqual(binary.read_bytes(), b'speech bytes')
-        self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+        if not WINDOWS:
+            self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
         self.assertEqual(sorted(p.name for p in (stage / 'bin').iterdir()), ['speech'])
 
     def test_zip_traversal_is_rejected_even_for_an_unselected_member(self):

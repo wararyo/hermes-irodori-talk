@@ -39,7 +39,7 @@ def manifest_data():
 
 
 def native_identity(backend, pins):
-    return {"recipe": 1, "backend": backend, **{name: pin["rev"] for name, pin in pins.items()}}
+    return {"recipe": host_layout.NATIVE_RECIPE, "backend": backend, **{name: pin["rev"] for name, pin in pins.items()}}
 
 
 def native_files(backend):
@@ -59,7 +59,7 @@ def require_owned_directory(path, *, missing_ok=False):
 
 
 def validate_state(path, *, missing_ok=False):
-    if not path.is_absolute() or path == Path("/") or path.resolve() != path:
+    if not path.is_absolute() or path == Path(path.anchor) or path.resolve() != path:
         raise ConfigError("state directory must be an absolute canonical path without symlinks other than /")
     require_owned_directory(path, missing_ok=missing_ok)
 
@@ -167,7 +167,7 @@ def snapshot(root, group, manifest, *, backend="vulkan", model_dir=None):
                 identity = native_identity(backend, manifest["source"])
                 expected = native_files(backend)
             elif group == "speech":
-                marker, identity, expected = SPEECH_MARKER, assets[f"speech_{backend}"]["sha256"], dict(SPEECH_FILES.values())
+                marker, identity, expected = SPEECH_MARKER, assets[host_layout.SPEECH_ARTIFACTS[backend]]["sha256"], dict(SPEECH_FILES.values())
             elif group == "asr-model":
                 marker, identity, expected = ASR_MARKER, assets["sensevoice"]["sha256"], dict(ASR_FILES.values())
             else:
@@ -235,7 +235,7 @@ class RuntimeLayout:
         if not vulkan_loader_available():
             raise ConfigError(f"runtime setup required: Vulkan loader {host_layout.VULKAN_LOADER} is unavailable")
         if not usable_render_devices(render_devices()):
-            raise ConfigError("runtime setup required: no renderD* device has effective read/write permission")
+            raise ConfigError(f"runtime setup required: {host_files.DEVICES_REQUIRED}")
         voice = self.options.voice_sample
         if voice is not None and not (voice.is_file() and voice.stat().st_size > 0 and access(voice, os.R_OK)):
             raise ConfigError("voice_sample must be a readable, nonempty file")

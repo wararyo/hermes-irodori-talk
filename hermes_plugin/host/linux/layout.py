@@ -2,11 +2,14 @@
 import re
 
 SHIM = "libduplex.so"
+LLAMA_ARTIFACT = SHIM_ARTIFACT = None  # 固定ソースからビルドする
+NATIVE_RECIPE = 1
 LIBRARIES = (SHIM, "libllama.so", "libmtmd.so", "libggml.so", "libggml-base.so", "libggml-cpu.so")
 VULKAN_LIBRARY = "libggml-vulkan.so"
 VULKAN_LOADER = "libvulkan.so.1"
 SPEECH = "runtime/bin/speech"
 SPEECH_FILES = {"speech": (SPEECH, 0o755), "libspeech.so.4": ("runtime/bin/libspeech.so.4", 0o644)}
+SPEECH_ARTIFACTS = {"vulkan": "speech_vulkan", "cpu": "speech_cpu"}
 PYTHON = "runtime/venv/bin/python"
 # リポジトリのルートからの相対。
 CORE_REQUIREMENTS = "runtime/requirements-linux.txt"

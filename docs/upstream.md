@@ -1,6 +1,6 @@
-# Linux ネイティブ実行の上流とセットアップ
+# ネイティブ実行の上流とセットアップ
 
-対象は **Linux x86_64、glibc 2.34 以降、標準の CPython 3.12–3.14**（`venv` / `ensurepip` 付き。free-threaded 版を除く）。Gateway の Python 環境とは分離する。Vulkan 版が通常の構成。CPU 版はモデルなしのビルド・ABI 検証用で、実通話の対応を意味しない。Docker や Torch は使わず、システムパッケージを自動インストールしない。
+対象は **Linux x86_64、glibc 2.34 以降、標準の CPython 3.12–3.14**（`venv` / `ensurepip` 付き。free-threaded 版を除く）。Gateway の Python 環境とは分離する。Vulkan 版が通常の構成。CPU 版はモデルなしのビルド・ABI 検証用で、実通話の対応を意味しない。Docker や Torch は使わず、システムパッケージを自動インストールしない。Windows x64 は[資材の準備だけ](#windows-x64準備のみ)に対応し、常駐はまだできない。
 
 ## 準備コマンド
 
@@ -40,9 +40,41 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 
 llama の backend ディレクトリは `<state>/runtime/lib`。共有ライブラリーの SONAME 名を同じディレクトリに置き、`$ORIGIN` の RUNPATH を使う。speech は `SPEECH_MODEL_DIR=<state>/models/speech`（絶対パス）、`SPEECH_NO_UPDATE_CHECK=1`、モデル名 **`irodori-tts-v5-pdd2:f16`**、`--codec-decoder w384-48k`。修飾子なしの `irodori-tts-v5-pdd2` は **Q8_0** を選び、未取得なら speech.cpp が暗黙に取りに行く。`SPEECH_NO_UPDATE_CHECK` は更新確認だけを止めるため、起動前に必ず F16 のキャッシュ不足を検知して停止する。旧コンテナーのモデルやユーザー状態からは自動移行しない。
 
+## Windows x64（準備のみ）
+
+`scripts/setup_runtime.py` の各操作は Windows でも同じ引数で使える。**Gateway からの起動、所有者チャネル、制御ソケットへの接続は未実装**で、プラグインを有効にしても音声ランタイムは動かない。
+
+```powershell
+py -3.13 -B scripts/setup_runtime.py --state-dir "$STATE" --check
+```
+
+- **Python**: python.org か uv の x64 版 CPython 3.12–3.14。Microsoft Store 版は AppData への書き込みを専用の場所へ転送するため、`STATE` が AppData にあると拒否する。
+- **ネイティブライブラリー**: llama.cpp は、固定ソースと同じコミットの公式ビルド `llama-b13642-bin-win-vulkan-x64.zip`（31,158,122 bytes、MIT。同梱の `libomp.dll` は LLVM のライセンス）を使う。`duplex.dll` は、ビルド済みの固定版が `runtime/artifacts.toml` の `artifact.duplex_windows` にあれば、`--download-runtime` が llama.cpp と一緒に取得する。この場合、コンパイラーは要らない。**固定版はまだ公開していない**ため、今は次のビルドが必要。
+- **ビルド**（`--build-native`）: Visual Studio 2022 以降、または Build Tools の C++ ツール（同梱の CMake / Ninja を使える）と Git。Vulkan SDK は要らない。`vcvars64.bat` は自動で読み込む。開発者用プロンプトから実行した場合はその設定を使う。
+- **実行時**: Visual C++ 再頒布可能パッケージ（x64）。
+- **GPU**: `vulkan-1.dll` と、ディスプレイドライバーが登録した Vulkan ドライバーの有無を確認する。speech.cpp の Windows 版は Vulkan 版だけなので、`--backend cpu` は選べない。
+- **権限**: `STATE` とその中身は、所有者と書き込み権が実行ユーザー・SYSTEM・Administrators に限られている必要がある。新しく作るフォルダーは継承を切って作る（Python 3.12.4 以降）。既存のフォルダーで拒否されたら、`icacls` でほかのユーザーの書き込み権を確認する。
+- **パスの長さ**: 音声モデルのパスが長いため、`STATE` はおよそ 85 文字までにする。超える場合は準備を始める前に止まる。
+
+配置は次のとおり。モデルは Linux と同じ。
+
+```text
+<state>/runtime/venv/Scripts/python.exe
+<state>/runtime/bin/{speech.exe,ggml*.dll}
+<state>/runtime/lib/{duplex.dll,llama.dll,mtmd.dll,ggml*.dll,libomp.dll}
+```
+
+### `duplex.dll` の配布物を更新する
+
+1. GitHub Actions の `duplex.dll (Windows)` を `publish` 付きで手動実行する。固定ソースからビルドし、CTest と ABI の確認を通したうえで、Release の**下書き**を作る。
+2. 下書きの ZIP の中身（`duplex.dll`、`LICENSE.txt`、`SOURCE.txt`）を確認して公開する。公開後のファイルは差し替えない。同じ revision を作り直すときは `scripts/package_shim_windows.py` の `BUILD` を増やす。
+3. 実行結果にある `[artifact.duplex_windows]` を `runtime/artifacts.toml` に加え、別の PC の `--apply --download-runtime` で確かめる。
+
+同じツールチェーンなら、別の場所でビルドしても同じハッシュになる。Visual C++ の版が違えばハッシュも変わる。
+
 ## 固定版・サイズ・ライセンス
 
-機械可読な URL・バイト数・SHA-256 は [`runtime/artifacts.toml`](../runtime/artifacts.toml)。実行ファイル、wheel、重み、上流ソースはリポジトリに同梱・再配布しない。コードとモデルの条件は別であり、再配布や商用利用時は各固定版の条件・表示義務を確認する。
+機械可読な URL・バイト数・SHA-256 は [`runtime/artifacts.toml`](../runtime/artifacts.toml)。実行ファイル、wheel、重み、上流ソースはリポジトリに同梱しない。再配布するのは、GitHub Releases に置く Windows 用の `duplex.dll` だけ。コードとモデルの条件は別であり、再配布や商用利用時は各固定版の条件・表示義務を確認する。
 
 | 資材 | 取得版 / 配布名 | bytes | 上流の表示・条件 |
 | --- | --- | ---: | --- |
@@ -50,6 +82,7 @@ llama の backend ディレクトリは `<state>/runtime/lib`。共有ライブ�
 | duplex.cpp | [`pic-jpn/duplex.cpp@e377b7b9acc23400eaf98072641b19a3e0c40d5b`](https://github.com/pic-jpn/duplex.cpp/tree/e377b7b9acc23400eaf98072641b19a3e0c40d5b) | ソース | MIT。`libduplex` C shim ABI 1。DuplexKit ではない。 |
 | speech.cpp | [v0.20.0](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.20.0) (`f1e4765a8d2d4c73f5393df331561af8be32b3f4`), `speech-0.20.0-linux-x64-vulkan.zip` | 33,623,729 | 上流ソース MIT。アセットの SHA-256 は固定値と GitHub Release の値が一致。 |
 | speech.cpp CPU（検証用） | 同版 `speech-0.20.0-linux-x64-cpu.zip` | 7,381,692 | 同上 |
+| speech.cpp Windows | 同版 `speech-0.20.0-windows-x64-vulkan.zip` | 21,198,547 | 同上 |
 | Gemma 4 E4B | [`ggml-org/gemma-4-E4B-it-GGUF@8903cb408c7df39cde2ed15fac397e6d7be92951`](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/tree/8903cb408c7df39cde2ed15fac397e6d7be92951), `gemma-4-E4B-it-Q4_0.gguf` | 4,590,807,392 | カード表示 Apache-2.0。元モデルは [Google Gemma 4 E4B IT](https://huggingface.co/google/gemma-4-E4B-it)。 |
 | Gemma 音声・画像プロジェクター | 同リポジトリ・同 revision、`mmproj-gemma-4-E4B-it-BF16.gguf` | 991,552,288 | 同上 |
 | Irodori-TTS | [`sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF@e74afc94f947742e59ffbbcd85f5ce6c851b72a5`](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/tree/e74afc94f947742e59ffbbcd85f5ce6c851b72a5), `Irodori-TTS-1.3B-PDD-2step-v5-F16.gguf` | 2,849,159,488 | カード表示 MIT。上流の [DeNA PDD 2-step モデル](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step/tree/13233a00063cfd5fd7b8252fcc9a489771fba70e) も MIT。無断の声の模倣など元の利用上の注意を守る。 |

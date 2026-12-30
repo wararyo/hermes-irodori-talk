@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare an isolated Linux runtime; never run the voice server or alter Hermes settings."""
+"""Prepare an isolated runtime; never run the voice server or alter Hermes settings."""
 
 import argparse
 import bz2
@@ -40,6 +40,7 @@ fsync_directory = host_files.fsync_directory
 
 BLOCK = 1024 * 1024
 SPEECH_UNPACKED = 128 * BLOCK
+LLAMA_UNPACKED = 256 * BLOCK
 ASR_UNPACKED = 384 * BLOCK
 BUILD_SPACE = 4 * 1024 * BLOCK
 PYTHON_SPACE = 768 * BLOCK
@@ -367,7 +368,7 @@ def install_archive(root, asset, marker, kind, selected, limit):
 
 
 def build_tools(backend):
-    return host_build.BUILD_TOOLS + (('glslc',) if backend == 'vulkan' else ())
+    return host_build.BUILD_TOOLS + (host_build.VULKAN_TOOLS if backend == 'vulkan' else ())
 
 
 def sources():
@@ -380,7 +381,7 @@ def sources():
 
 
 def checked_run(args, **kwargs):
-    return subprocess.run(args, check=True, **kwargs)
+    return subprocess.run(host_build.command(args, kwargs.get('env')), check=True, **kwargs)
 
 
 def checkout(path, pin, env):
@@ -403,15 +404,38 @@ def native_ready(root, backend):
     return installed(root, NATIVE_MARKER, native_identity(backend), native_files(backend), extra=library_path)
 
 
+def speech_asset(backend, assets):
+    return assets[host_layout.SPEECH_ARTIFACTS[backend]]
+
+
 def require_same_backend(root, backend, assets):
     native = read_marker(root, NATIVE_MARKER).get('identity')
     speech = read_marker(root, SPEECH_MARKER).get('identity')
-    other = 'cpu' if backend == 'vulkan' else 'vulkan'
-    if (isinstance(native, dict) and native.get('backend') == other) or speech == assets[f'speech_{other}'].sha256:
+    others = [name for name in host_layout.SPEECH_ARTIFACTS if name != backend]
+    if (isinstance(native, dict) and native.get('backend') not in (None, backend)) or speech in (
+            speech_asset(other, assets).sha256 for other in others):
         raise SetupError('use a separate --state-dir for each backend; refusing to mix CPU and Vulkan artifacts')
 
 
-def build_native(root, backend, jobs):
+def compile_llama(source, build, backend, flags, parallel, env):
+    checked_run(['cmake', '-S', source, '-B', build, *flags, '-DBUILD_SHARED_LIBS=ON',
+                 '-DGGML_NATIVE=OFF', f'-DGGML_VULKAN={"ON" if backend == "vulkan" else "OFF"}',
+                 '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_EXAMPLES=OFF', '-DLLAMA_BUILD_SERVER=OFF',
+                 '-DLLAMA_BUILD_TOOLS=ON', '-DLLAMA_OPENSSL=OFF'], env=env)
+    checked_run(['cmake', '--build', build, '--target', 'llama', 'mtmd', 'llama-bench', *parallel], env=env)
+    return build / 'bin'
+
+
+def unpack_llama(root, asset, output, build, env):
+    """Use the pinned upstream binaries; the shim still compiles against the pinned headers."""
+    output.mkdir()
+    archive = download(root, asset)
+    extract_selected(archive, 'zip', output, {name: (name, 0o644) for name in (*host_layout.LLAMA_LIBRARIES, host_layout.VULKAN_LIBRARY)}, LLAMA_UNPACKED)
+    host_build.import_libraries(output, build, env)
+    return output
+
+
+def build_native(root, backend, jobs, assets):
     if native_ready(root, backend):
         return
     pins = sources()
@@ -420,6 +444,7 @@ def build_native(root, backend, jobs):
     # Do not inherit Git working-tree overrides, per-user hooks or URL rewrite rules.
     env = {key: val for key, val in env.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
+    env = host_build.build_env(env)
     flags = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', *host_build.CMAKE_FLAGS]
     with tempfile.TemporaryDirectory(prefix='.build-', dir=parent) as tmp:
         work = Path(tmp)
@@ -427,20 +452,18 @@ def build_native(root, backend, jobs):
         llama_build, duplex_build = work / 'llama-build', work / 'duplex-build'
         checkout(llama, pins['llama'], env)
         checkout(duplex, pins['duplex'], env)
-        checked_run(['cmake', '-S', llama, '-B', llama_build, *flags, '-DBUILD_SHARED_LIBS=ON',
-                     '-DGGML_NATIVE=OFF', f'-DGGML_VULKAN={"ON" if backend == "vulkan" else "OFF"}',
-                     '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_EXAMPLES=OFF', '-DLLAMA_BUILD_SERVER=OFF',
-                     '-DLLAMA_BUILD_TOOLS=ON', '-DLLAMA_OPENSSL=OFF'], env=env)
         parallel = ['--parallel', str(jobs)]
-        checked_run(['cmake', '--build', llama_build, '--target', 'llama', 'mtmd', 'llama-bench', *parallel], env=env)
+        if host_layout.LLAMA_ARTIFACT:
+            lib_dir = unpack_llama(root, assets[host_layout.LLAMA_ARTIFACT], work / 'llama-bin', llama_build, env)
+        else:
+            lib_dir = compile_llama(llama, llama_build, backend, flags, parallel, env)
         checked_run(['cmake', '-S', duplex, '-B', duplex_build, *flags, f'-DLLAMA_CPP_DIR={llama}',
                      f'-DLLAMA_BUILD_DIR={llama_build}', '-DDUPLEX_BUILD_TESTS=ON'], env=env)
-        env.update(host_layout.library_env(llama_build / 'bin'))
+        env = host_build.with_library_path(env, lib_dir)
         checked_run(['cmake', '--build', duplex_build, *parallel], env=env)
         checked_run(['ctest', '--test-dir', duplex_build, '--output-on-failure', '--no-tests=error'], env=env)
         stage = work / 'output'
         stage.mkdir(mode=0o700)
-        lib_dir = llama_build / 'bin'
         files = native_files(backend)
         for lib in lib_dir.iterdir():
             relative = f'runtime/lib/{lib.name}'
@@ -462,14 +485,38 @@ def build_native(root, backend, jobs):
                     writer.flush()
                     os.fsync(writer.fileno())
                 copies[real] = path
-        # dlopen + ABI symbol binding only: no model or Vulkan device initialization.
-        check = ('import ctypes, sys; dll = ctypes.CDLL(sys.argv[1]); '
-                 'sys.exit(dll.duplex_kv_api_version() != 1)')
-        checked_run([sys.executable, '-I', '-B', '-c', check, stage / 'runtime/lib' / host_layout.SHIM],
-                    env=host_build.without_library_env(env), timeout=30)
-        publish(root, stage, NATIVE_MARKER, native_identity(backend), files)
+        publish_native(root, stage, backend, files, env)
+
+
+def publish_native(root, stage, backend, files, env):
+    # dlopen + ABI symbol binding only: no model or Vulkan device initialization.
+    check = ('import ctypes, sys; dll = ctypes.CDLL(sys.argv[1]); '
+             'sys.exit(dll.duplex_kv_api_version() != 1)')
+    checked_run([sys.executable, '-I', '-B', '-c', check, stage / 'runtime/lib' / host_layout.SHIM],
+                env=host_build.without_library_env(env), timeout=30)
+    publish(root, stage, NATIVE_MARKER, native_identity(backend), files)
     if not native_ready(root, backend):
         raise SetupError('installed native libraries did not verify')
+
+
+def prebuilt_native(assets):
+    """Pinned archives that replace a local build: {asset: file names}. Empty where a build is required."""
+    if host_layout.SHIM_ARTIFACT not in assets:
+        return {}
+    return {assets[host_layout.SHIM_ARTIFACT]: (host_layout.SHIM,),
+            assets[host_layout.LLAMA_ARTIFACT]: (*host_layout.LLAMA_LIBRARIES, host_layout.VULKAN_LIBRARY)}
+
+
+def install_native(root, backend, archives):
+    if native_ready(root, backend):
+        return
+    parent = state_path(root, NATIVE_MARKER, mkdir=True).parent
+    with tempfile.TemporaryDirectory(prefix='.unpack-', dir=parent) as tmp:
+        stage = Path(tmp)
+        for asset, names in archives.items():
+            extract_selected(download(root, asset), 'zip', stage,
+                             {name: (f'runtime/lib/{name}', 0o644) for name in names}, LLAMA_UNPACKED)
+        publish_native(root, stage, backend, native_files(backend), dict(os.environ))
 
 
 def python_ready(root, with_asr):
@@ -565,17 +612,17 @@ def report_check(root, args, assets):
     checkpoint = existing_parent(root)
     print(f'State: {root}\nFree space: {shutil.disk_usage(checkpoint).free} bytes ({checkpoint})')
     print(f'Host: {platform.system()} {platform.machine()}, CPython {platform.python_version()}, {host_files.user_label()}')
-    missing_tools = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
+    missing_tools = host_build.missing_tools(build_tools(args.backend))
     print('Build tools (needed only for --build-native): ' + (', '.join(missing_tools) + ' missing' if missing_tools else 'found'))
     if args.backend == 'vulkan':
         devices = contract.render_devices()
         usable = contract.usable_render_devices(devices)
-        print('Vulkan renderD* (effective read/write; no device opened): ' +
-              (', '.join(f'{path} ({"accessible" if path in usable else "permission denied"})' for path in devices) or 'none'))
+        print(f'{host_files.DEVICES_TITLE}: ' +
+              (', '.join(f'{path} ({"accessible" if path in usable else host_files.DEVICES_UNUSABLE})' for path in devices) or 'none'))
     else:
         usable = True
         print('CPU build/diagnostic only; not the Gateway Vulkan runtime.')
-    speech = assets[f'speech_{args.backend}']
+    speech = speech_asset(args.backend, assets)
     manifest = setup_manifest(assets)
     results = [
         (PYTHON, python_ready(root, args.with_asr)),
@@ -620,19 +667,25 @@ def apply_lock(root):
 def apply(root, args, assets):
     if args.build_native or args.download_runtime:
         require_same_backend(root, args.backend, assets)
-    speech = assets[f'speech_{args.backend}']
+    speech = speech_asset(args.backend, assets)
     need_native = args.build_native and not native_ready(root, args.backend)
+    archives = prebuilt_native(assets) if args.download_runtime else {}
+    need_archives = archives and not args.build_native and not native_ready(root, args.backend)
     need_speech = args.download_runtime and not installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))
     need_asr = args.download_models and args.with_asr and not installed(
         root, ASR_MARKER, assets['sensevoice'].sha256, installed_files(ASR_FILES))
     if need_native:
-        missing = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
+        missing = host_build.missing_tools(build_tools(args.backend))
         if missing:
             raise SetupError(f'missing native build tools: {", ".join(missing)} (not installed by this script)')
     if args.install_python and importlib.util.find_spec('ensurepip') is None:
         raise SetupError('the selected Python needs venv with ensurepip')
     needed = (BUILD_SPACE if need_native else 0) + (PYTHON_SPACE if args.install_python and not
                                                     python_ready(root, args.with_asr) else 0)
+    if need_native and host_layout.LLAMA_ARTIFACT:
+        needed += remaining_download(root, assets[host_layout.LLAMA_ARTIFACT]) + LLAMA_UNPACKED
+    if need_archives:
+        needed += sum(remaining_download(root, asset) for asset in archives) + LLAMA_UNPACKED
     if need_speech:
         needed += remaining_download(root, speech) + SPEECH_UNPACKED
     models = tuple(model_assets(root, args.model_dir, assets)) if args.download_models else ()
@@ -655,7 +708,10 @@ def apply(root, args, assets):
             if args.with_asr:
                 seal(root, 'asr-wheels', manifest)
         if args.build_native:
-            build_native(root, args.backend, args.jobs)
+            build_native(root, args.backend, args.jobs, assets)
+            seal(root, 'native', manifest, backend=args.backend)
+        if archives:
+            install_native(root, args.backend, archives)
             seal(root, 'native', manifest, backend=args.backend)
         if args.download_runtime:
             install_archive(root, speech, SPEECH_MARKER, 'zip', SPEECH_FILES, SPEECH_UNPACKED)
@@ -685,10 +741,10 @@ def main(argv=None):
     operations = parser.add_argument_group('apply approvals (independent; no action selected by default)')
     operations.add_argument('--install-python', action='store_true', help='install pinned Python wheels from PyPI into the private venv')
     operations.add_argument('--build-native', action='store_true', help='fetch pinned Git sources, build and run model-free CTest')
-    operations.add_argument('--download-runtime', action='store_true', help='download/install the pinned speech.cpp release')
+    operations.add_argument('--download-runtime', action='store_true', help='download/install the pinned speech.cpp release (and, where pinned, prebuilt native libraries)')
     operations.add_argument('--download-models', action='store_true', help='download/verify pinned Gemma and Irodori GGUFs')
     parser.add_argument('--with-asr', action='store_true', help='also check/prepare the optional SenseVoice model and wheels (with respective approvals)')
-    parser.add_argument('--backend', choices=('vulkan', 'cpu'), default='vulkan', help='CPU is for isolated diagnostic builds only')
+    parser.add_argument('--backend', choices=tuple(host_layout.SPEECH_ARTIFACTS), default='vulkan', help='CPU is for isolated diagnostic builds only')
     parser.add_argument('--jobs', type=int, default=4, help='build parallelism, 1–32 (default: 4)')
     args = parser.parse_args(argv)
     operation_selected = any((args.install_python, args.build_native, args.download_runtime, args.download_models))
@@ -699,7 +755,7 @@ def main(argv=None):
     if not 1 <= args.jobs <= 32:
         parser.error('--jobs must be in 1–32')
     root = args.state_dir
-    if not root.is_absolute() or root == Path('/') or '..' in root.parts:
+    if not root.is_absolute() or root == Path(root.anchor) or '..' in root.parts:
         parser.error('--state-dir must be an absolute, canonical, non-symlink directory other than /')
     if root.is_relative_to(ROOT):
         parser.error('--state-dir must be outside the plugin source directory')
@@ -716,6 +772,9 @@ def main(argv=None):
         contract.validate_state(root, missing_ok=True)
         if args.model_dir is not None:
             contract.validate_state(args.model_dir, missing_ok=args.model_dir == root / 'models/gemma-4-E4B-it')
+        destinations = [base / f'{asset.path}.part' for base, asset in model_assets(root, args.model_dir, assets)]
+        if reason := host_build.path_problem(root, destinations):
+            raise SetupError(reason)
         if args.check:
             return report_check(root, args, assets)
         apply(root, args, assets)
