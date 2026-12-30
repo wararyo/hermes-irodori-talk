@@ -4,7 +4,7 @@ Hermes Agent と声で会話するための開発中のプロジェクトです�
 
 ## 現在の状態
 
-最新版は [`0.2.0`](https://github.com/wararyo/hermes-irodori-talk/releases/tag/0.2.0) です。Linux に加えて Windows x64 に対応しました。開発の初期段階にあり、確認できていない環境や機能があります。導入の前に[対応環境と検証範囲](docs/compatibility.md)を確認してください。
+最新版は [`0.2.1`](https://github.com/wararyo/hermes-irodori-talk/releases/tag/0.2.1) です。`0.2.0` で Linux に加えて Windows x64 に対応し、`0.2.1` で Hermes の導入時スキャンに止められる問題を直しました。開発の初期段階にあり、確認できていない環境や機能があります。導入の前に[対応環境と検証範囲](docs/compatibility.md)を確認してください。
 
 - 音声委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送ります。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。CLI で迂回しません。既存の Hermes テキスト操作の承認設定は変えません。
 - 質問や写真相談のための実験的なモデル SDK／RPC 経路はこの版に含みません。

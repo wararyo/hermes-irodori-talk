@@ -1,7 +1,7 @@
 ---
 name: hermes-irodori-talk-install
 description: Use when asked to install wararyo/hermes-irodori-talk. 導入可否の調査、条件確認、同意取得、導入、完了報告までをこのファイルだけで行う。
-version: 0.3.0
+version: 0.3.1
 author: Hermes Irodori Talk contributors
 license: MIT
 metadata:
@@ -63,13 +63,13 @@ metadata:
 
 ### 4.1 版の固定
 
-Release `0.2.0` の対象コミットを解決し、完全な40桁の SHA-1 を `PIN` にします。
+Release `0.2.1` の対象コミットを解決し、完全な40桁の SHA-1 を `PIN` にします。
 
 ```sh
-git ls-remote https://github.com/wararyo/hermes-irodori-talk.git 'refs/tags/0.2.0^{}'
+git ls-remote https://github.com/wararyo/hermes-irodori-talk.git 'refs/tags/0.2.1^{}'
 ```
 
-（注釈付きタグでなければ `refs/tags/0.2.0` の行を使います。）`main` やタグ名、短縮 ID を `--ref` に使ってはいけません。
+（注釈付きタグでなければ `refs/tags/0.2.1` の行を使います。）`main` やタグ名、短縮 ID を `--ref` に使ってはいけません。
 
 ### 4.2 プラグインを無効のまま配置する
 
