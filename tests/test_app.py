@@ -13,13 +13,35 @@ from unittest.mock import patch
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
-from server.app import App
+from server.app import App, find_faces
 from server.config import load
 from server.memo import Talk
 from server.session import LINES
 from tests.test_session import QUIET, SPEAK, VOICE, FakeAsr, FakeBrain, FakeHermes, FakeTts
 
 HELLO = {"type": "hello", "protocol": 2}
+
+
+class FindFacesTest(unittest.TestCase):
+    def test_no_folder_or_no_images_is_the_water_display(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(find_faces(""), {})
+            self.assertEqual(find_faces(str(Path(d) / "missing")), {})
+            self.assertEqual(find_faces(d), {})
+
+    def test_missing_tags_fall_back_to_neutral(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "neutral.png").write_bytes(b"x")
+            faces = find_faces(d)
+            self.assertEqual(set(faces.values()), {Path(d) / "neutral.png"})
+            self.assertEqual(len(faces), 10)
+
+    def test_without_neutral_any_image_fills_all_tags(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "happy.jpg").write_bytes(b"x")
+            faces = find_faces(d)
+            self.assertEqual(set(faces.values()), {Path(d) / "happy.jpg"})
+            self.assertEqual(len(faces), 10)
 
 
 class AppTest(unittest.IsolatedAsyncioTestCase):

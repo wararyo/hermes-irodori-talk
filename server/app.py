@@ -37,13 +37,14 @@ class EventLog:
 
 
 def find_faces(folder):
-    """表情ごとの絵。足りないものは neutral で代える。"""
-    if not folder:
+    """表情ごとの絵。足りないものは neutral で代える。画像が無ければ空（水の玉表示）。"""
+    if not folder or not Path(folder).is_dir():
         return {}
     found = {p.stem: p for p in Path(folder).iterdir() if p.stem in FACES.values() and p.suffix.lower() in (".webp", ".png", ".jpg", ".jpeg")}
-    if "neutral" not in found:
-        raise SystemExit(f"[persona] faces のフォルダーに neutral の絵がありません: {folder}")
-    return {n: found.get(n, found["neutral"]) for n in FACES.values()}
+    if not found:
+        return {}
+    fallback = found.get("neutral") or next(iter(found.values()))
+    return {n: found.get(n, fallback) for n in FACES.values()}
 
 
 def _shown(lines):
