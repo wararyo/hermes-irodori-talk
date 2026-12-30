@@ -23,7 +23,7 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 ```
 
 - `--install-python`: PyPI の固定版 wheel を専用 venv へ。`--build-native`: GitHub から固定ソースを取得し、コンパイル、モデル不要の CTest、shim ABI チェックを行う。`--jobs` は既定 4（1–32）。標準のビルドでは Git / CMake 3.22.1 以上 / Ninja / CTest / C・C++ コンパイラー / `glslc` / Vulkan 開発用ヘッダー・ライブラリーが必要。実行時は Vulkan ローダー (`libvulkan.so.1`) と GPU に合う ICD/ドライバーも必要。UID・GID・render ノード番号は固定しない。ビルド自体は render ノードを必要としない。
-- `--download-runtime`: speech.cpp の配布 ZIP。`--download-models`: Hugging Face の必須 GGUF 3 本。SenseVoice は任意。取得に同意した場合のみ `--download-models --with-asr`、wheel も入れる場合は `--install-python --with-asr` を使う。`--check --with-asr` は両方を検査する。`--with-asr` 単独ではダウンロードしない。
+- `--download-runtime`: speech.cpp の配布 ZIP。`--download-models`: Hugging Face の必須 GGUF 3 本。SenseVoice ASR は既定で入れます。既定の手順では `--download-models --with-asr` と `--install-python --with-asr` を使い、`--check --with-asr` で両方を検査します。入れない場合は `--with-asr` を外します。`--with-asr` 単独ではダウンロードしません。
 - `--apply` は選択範囲だけを検証するので、終了コード `0` は起動可能の意味ではない。いずれの操作も Gateway 設定、プラグインの有効化、GPU 常駐、待受、Hermes プロファイル、音声見本には触れない。常駐の同意は別に取る。
 - 中断したファイルは `.part` から再開する。同じコマンドを再実行する。HTTP Range が無視された場合は先頭から取得し、サイズ・SHA-256 検証後にのみ最終名へ更新する。上流が Range を恒常的に拒否する場合は、実行を止めて該当ファイルの `.part` だけを除き、最初から再取得する。破損済みの完成品は正常な代替を取得できるまで置き換えない。ZIP/TAR からは決められた通常ファイルだけを展開する。同じ状態ディレクトリへの同時準備を拒否し、インストール済みで検証に通った資材は再取得・再ビルドしない。`runtime/downloads/` に小さい配布アーカイブを残すので、展開済みファイルの破損時に再利用できる。
 

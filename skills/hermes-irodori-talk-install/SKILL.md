@@ -22,7 +22,7 @@ metadata:
 
 - **OS・CPU・glibc**：`uname -s` が `Linux`、`uname -m` が `x86_64`、`ldd --version` の glibc が 2.34 以上。
 - **Python**：`python3 --version` が 3.12〜3.14（`venv` / `ensurepip` 付き。free-threaded 版を除く）。
-- **空き容量**：状態領域を置くディスク（既定はプロファイルホーム側）に **14 GiB 以上**の空き。必須モデル GGUF は 8,431,519,168 bytes、配布 ZIP 等込みで約 8.47 GB、任意の SenseVoice ASR 込みで約 8.63 GB。ビルド用の一時ファイルが別に要ります。`df -h` で確認します。
+- **空き容量**：状態領域を置くディスク（既定はプロファイルホーム側）に **14 GiB 以上**の空き。必須モデル GGUF は 8,431,519,168 bytes、配布 ZIP と既定で入れる SenseVoice ASR 込みで約 8.63 GB。ビルド用の一時ファイルが別に要ります。`df -h` で確認します。
 - **空き RAM**：`free -h` の available を確認します。モデル重みの合計が約 8.4 GB のため、available がそれを下回る場合は導入不可の目安として止め、理由を伝えます（目安であり、実使用量は保証しません）。
 - **ビルド環境**：Git、CMake 3.22.1 以上、Ninja、CTest、C/C++ コンパイラー、`glslc`、Vulkan 開発用ヘッダー／ライブラリー、実行時の Vulkan ローダー (`libvulkan.so.1`) と GPU 用 ICD／ドライバー。不足していれば、揃える手段を確認してから進みます（資材準備の `--check` が自動で表示します）。
 
@@ -44,7 +44,7 @@ metadata:
 
 導入前にまとめて確認し、同意を得てから次へ進みます。
 
-- モデル等（必須 GGUF 3本、配布 ZIP、wheel、ビルド用ソース）をダウンロードしてよいか
+- モデル等（必須 GGUF 3本、SenseVoice ASR、配布 ZIP、wheel、ビルド用ソース）をダウンロードしてよいか
 - Hermes を起動している間、一定の VRAM または RAM を使い続けることになるが構わないか（待機時・ピーク時の使用量は未計測であることも伝えます）
 - 人格について：既定の「音梨みずは」でよいか、別の人格／アバター画像や音声データを使うか
 - Tailscale Serve や Cloudflare Tunnel を使わない場合、LAN 内のみでのアクセスとなるが構わないか
@@ -125,14 +125,14 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 同意を得た操作だけを `--apply` 付きで順に実行します（中断した場合は同じコマンドの再実行で `.part` から再開されます）。
 
 ```sh
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python --with-asr
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --build-native
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-runtime
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models --with-asr
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 ```
 
-任意の SenseVoice ASR を使う場合だけ、各行と最後の `--check` に `--with-asr` を付けます。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
+SenseVoice ASR は既定で入れます（ブラウザの音声認識が使えない端末でも発話を文字起こしできるようにするため）。入れない場合は `--with-asr` を外しますが、その場合はブラウザ音声認識に頼る形になります。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
 
 ### 4.5 表情画像を作る（希望した場合）
 

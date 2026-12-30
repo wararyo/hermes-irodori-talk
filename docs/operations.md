@@ -93,17 +93,17 @@ cd "$PLUGIN_DIR"
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
 ```
 
-`--check` はモデルや依存の取得を行いません。未準備の状態なら不足を表示して終了コード `1` になります。取得する前に、[提供元、固定版、サイズ、条件](upstream.md)を確認します。PyPI の wheel、GitHub のソース・Vulkan 配布 ZIP、Hugging Face の必須モデル 3 本、任意の SenseVoice を区別し、同意した行だけ実行してください。
+`--check` はモデルや依存の取得を行いません。未準備の状態なら不足を表示して終了コード `1` になります。取得する前に、[提供元、固定版、サイズ、条件](upstream.md)を確認します。PyPI の wheel、GitHub のソース・Vulkan 配布 ZIP、Hugging Face の必須モデル 3 本と SenseVoice ASR（既定で入れます）を区別し、同意した行だけ実行してください。
 
 ```sh
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python --with-asr
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --build-native
 python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-runtime
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models
-python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models --with-asr
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 ```
 
-SenseVoice を使う場合だけ `--install-python` と `--download-models` の行、それに最後の `--check` に `--with-asr` を付けます。サイズの内訳、再開方法、ビルドに必要なコマンドは [上流の準備手順](upstream.md) にあります。セットアップは Gateway、録音、プラグイン有効化、待受を変更しません。`--check` が `0` でも、ドライバーと音声合成の動作は別に確認します。
+SenseVoice ASR は既定で入れます。`--install-python` と `--download-models` の行、それに最後の `--check` に `--with-asr` を付けます。入れない場合は `--with-asr` を外しますが、ブラウザの音声認識が使えない端末では発話を文字起こしできません。サイズの内訳、再開方法、ビルドに必要なコマンドは [上流の準備手順](upstream.md) にあります。セットアップは Gateway、録音、プラグイン有効化、待受を変更しません。`--check` が `0` でも、ドライバーと音声合成の動作は別に確認します。
 
 ## 有効化と起動
 
