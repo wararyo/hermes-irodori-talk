@@ -219,6 +219,15 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get(f"/api/photo/{photo_id}")).status, status)
         self.assertIsNone(self.app.session.photo)
 
+    def test_photos_saved_at_the_same_time_are_evicted_in_order(self):
+        store = self.app.photos
+        store.cfg.max_gb = 40 / 1e9
+        ids = [f"{n:032x}" for n in (3, 2, 1, 0)]  # 名前順では新しいものから消えてしまう並び
+        with patch("server.photos.time.time_ns", return_value=time.time_ns()):
+            for photo_id in ids:
+                store.save(photo_id, ".jpg", b"x" * 20)
+        self.assertEqual([store.get(photo_id) is not None for photo_id in ids], [False, False, True, True])
+
     async def test_other_site_is_refused(self):
         r = await self.client.get("/ws", headers={"Origin": "https://evil.example"})
         self.assertEqual(r.status, 403)
