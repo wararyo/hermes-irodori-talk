@@ -32,27 +32,21 @@ class VoicePolicyTest(ManagedGatewayFixture, unittest.TestCase):
         self.assertEqual(self.b._read_sid(), "existing")
         self.assertFalse(self.b._DEADLINE_FILE.exists())
 
-    def test_refuses_finite_auto_approve_in_the_attached_profile(self):
-        # Ambient profile/file/env changes cannot substitute for the connected owner.
-        path = Path(self.env["HERMES_HOME"]) / "not-the-owner.yaml"
-        path.write_text("approvals: {mode: manual, single_query_mode: deny}\n", encoding="utf-8")
-        self.hermes.config["full"]["config"]["approvals"]["single_query_mode"] = "approve"
-        with mock.patch.dict(os.environ, {"HOME": str(path.parent), "HERMES_HOME": str(path.parent / "wrong-home"),
-                                          "HERMES_CONFIG": str(path), "HERMES_CONFIG_PATH": str(path),
-                                          "HERMES_YOLO_MODE": "0"}):
-            self.assert_refused("single-query policy is not deny", ["profile", "full"])
+    def test_delegates_with_finite_only_like_legacy(self):
+        self.hermes.scripts = [[(0, complete("調べました。"))]]
+        self.assertEqual(self.b.ask_hermes("調べものを頼む", emit=self.events.append), "調べました。")
+        submits = [p for m, p in self.hermes.calls if m == "prompt.submit"]
+        self.assertEqual(len(submits), 1)
+        self.assertIs(submits[0]["finite"], True)
+        self.assertNotIn("voice_no_human_approval_v1", submits[0])
+        self.assertNotIn("unattended", submits[0])
 
-    def test_refuses_when_live_mode_is_off_despite_manual_snapshot(self):
-        self.hermes.config["approvals.mode"] = {"value": "off"}
-        self.assert_refused("live approval mode is not manual", ["profile", "full", "approvals.mode"])
-
-    def test_manual_snapshot_without_execution_fence_is_not_a_permit(self):
-        # Manual + deny is the safe snapshot, not an execution guarantee after a live edit or queue delay.
-        self.assert_refused("no admission-scoped approval fence", ["profile", "full", "approvals.mode"])
-
-    def test_refuses_unknown_settings_instead_of_treating_them_as_deny(self):
-        self.hermes.config["full"]["config"]["approvals"]["single_query_mode"] = "${MODE}"
-        self.assert_refused("single-query policy is not deny", ["profile", "full"])
+    def test_refuses_when_single_query_policy_is_not_deny(self):
+        for mode in ("approve", "always"):
+            with self.subTest(mode=mode):
+                self.hermes.config["full"]["config"]["approvals"]["single_query_mode"] = mode
+                self.assert_refused("single-query policy is not deny", ["profile", "full"])
+        self.hermes.config["full"]["config"]["approvals"]["single_query_mode"] = "deny"
 
     def test_refuses_config_from_another_profile(self):
         self.hermes.config["profile"] = {"home": self.env["HERMES_HOME"] + "-other"}

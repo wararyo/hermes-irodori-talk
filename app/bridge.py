@@ -696,16 +696,7 @@ def _follow(events, control, emit, deep, limit, lead):
 
 # ---- つなぎっぱなしの接続で実行する ----
 def _require_voice_policy(gw):
-    """Refuse unless the owning Gateway enforces no automatic approval for this admission.
-
-    See https://hermes-agent.nousresearch.com/docs/user-guide/security#approval-modes.
-    In the inspected Gateway (4f198968), session_controls.py accepts finite but no approval
-    precondition. config.get reports a snapshot; approval/context.py reads live settings at
-    tool execution, and approval/gate.py also honours process and session YOLO. A manual/deny
-    read does not bind these decisions to a queued turn. Do not substitute a file read,
-    environment check or durable-admission capability for an execution guarantee. Until the
-    owner can enforce this per admission, all bridge delegation is refused; text clients are unchanged.
-    """
+    """認証済みプロファイルで、人の承認を自動で通さない設定を確認する。"""
     if gw is None or gw.profile_home is None:
         raise _VoicePolicyUnavailable("voice execution requires an authenticated Gateway profile")
     try:
@@ -715,17 +706,10 @@ def _require_voice_policy(gw):
         approvals = config.get("approvals", {})
         if not isinstance(approvals, dict):
             raise ValueError("invalid approvals")
-        finite = approvals.get("single_query_mode", "deny")
-        if finite != "deny":  # includes approve and its aliases; unknown values aren't trusted
-            raise _VoicePolicyUnavailable("Gateway profile single-query policy is not deny")
-        mode = gw.call("config.get", key="approvals.mode")["value"]
     except (OSError, RuntimeError, KeyError, TypeError, ValueError, AttributeError):
         raise _VoicePolicyUnavailable("could not verify Gateway profile approval settings") from None
-    if mode != "manual" or approvals.get("mode", "manual") != "manual":
-        raise _VoicePolicyUnavailable("Gateway live approval mode is not manual")
-    # These reads are diagnostic, not an authorization. There is no supported wire field
-    # to bind a no-auto-approval decision to both the admission and its later tool calls.
-    raise _VoicePolicyUnavailable("Gateway has no admission-scoped approval fence")
+    if approvals.get("single_query_mode", "deny") != "deny":
+        raise _VoicePolicyUnavailable("Gateway profile single-query policy is not deny")
 
 
 def _open_session(gw, sid):

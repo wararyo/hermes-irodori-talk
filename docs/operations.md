@@ -1,6 +1,6 @@
 # 導入・運用
 
-この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は送信前に停止します。以下は配布候補を検証するための手順です。[対応環境](compatibility.md)を確認し、一般向けの導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で検証済みとされた完全な40桁のコミットIDを使ってください。配布版が出るまでは `main` で代用しません。
+この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の Gateway でのみ有効です。以下は配布候補を検証するための手順です。[対応環境](compatibility.md)を確認し、一般向けの導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で検証済みとされた完全な40桁のコミットIDを使ってください。配布版が出るまでは `main` で代用しません。
 
 ## 導入スキルだけを先に読む
 
@@ -145,7 +145,7 @@ curl --disable -fsS http://127.0.0.1:18765/api/info
 
 `plugins config` は対話端末では設定エディターなので、診断だけなら値を変えずに閉じます。`http_port` を変えたときは URL に反映し、3 ポートには別々の空きポートを選びます。`/healthz` の `{"status":"ok"}` と `/api/info` の `protocol: 2` は音声サーバーの確認で、委譲先の接続と実通話の証拠ではありません。ログは `STATE/{speech,bridge,server}.stderr.log` と `STATE/bridge.log` も対象です。`voice_runtime_not_ready`、ポート競合、状態ディレクトリのロック、render ノードの権限、資材の不足を切り分けてください。同じ `STATE` への並行起動や準備はしません。診断のためにトークン、認証設定、録音、写真、会話ログを送らないでください。
 
-実通話を試すときは、録音をオフにしたまま、ブラウザでマイクを許可して短く挨拶します。返答の途中で言い直し、音声が止まって聞き直すことを確かめます。この開発版では Hermes に依頼を送信しません。画面が開いたことと、声が返ったことは分けて記録してください。
+実通話を試すときは、録音をオフにしたまま、ブラウザでマイクを許可して短く挨拶します。返答の途中で言い直し、音声が止まって聞き直すことを確かめます。Hermes への依頼は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の Gateway でのみ送信されます。画面が開いたことと、声が返ったことは分けて記録してください。
 
 ## 名前・声・アバター
 
