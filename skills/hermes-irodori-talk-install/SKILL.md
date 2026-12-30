@@ -14,7 +14,7 @@ metadata:
 
 「GitHubの wararyo/hermes-irodori-talk を使いたい」と頼まれたときに使う。最初の返事でインストールや起動を始めず、下の順に、調査→条件確認→同意→導入→報告を進める。各段階で問題があれば、その時点で理由を伝えて止まる。
 
-対象は **Linux x86_64** の Hermes ホストです。Windows / macOS / ARM は0.1.0時点で未対応です。
+対象は **Linux x86_64** の Hermes ホストです。Windows / macOS / ARM は0.1.1時点で未対応です。
 
 ## 1. 導入可能かどうか調べる
 
@@ -54,13 +54,13 @@ metadata:
 
 ### 4.1 版の固定
 
-Release `0.1.0` の対象コミットを解決し、完全な40桁の SHA-1 を `PIN` にします。
+Release `0.1.1` の対象コミットを解決し、完全な40桁の SHA-1 を `PIN` にします。
 
 ```sh
-git ls-remote https://github.com/wararyo/hermes-irodori-talk.git 'refs/tags/0.1.0^{}'
+git ls-remote https://github.com/wararyo/hermes-irodori-talk.git 'refs/tags/0.1.1^{}'
 ```
 
-（注釈付きタグでなければ `refs/tags/0.1.0` の行を使います。）`main` やタグ名、短縮 ID を `--ref` に使ってはいけません。
+（注釈付きタグでなければ `refs/tags/0.1.1` の行を使います。）`main` やタグ名、短縮 ID を `--ref` に使ってはいけません。
 
 ### 4.2 プラグインを無効のまま配置する
 
