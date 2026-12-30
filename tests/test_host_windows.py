@@ -58,10 +58,6 @@ class WindowsHostTest(unittest.TestCase):
             file.write(b'a\nb')
         self.assertEqual((self.root / 'part').read_bytes(), b'a\nb')
 
-    def test_private_runtime_files_fail_closed(self):
-        with self.assertRaises(OSError):
-            self.files.open_private(self.file, os.O_RDONLY)
-
     def test_path_limit_and_store_python_are_explained(self):
         long = Path('C:/state') / ('x' * 260)
         with mock.patch.object(self.build.sys, 'base_prefix', r'C:\Python313'):

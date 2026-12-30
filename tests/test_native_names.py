@@ -15,7 +15,7 @@ from server.config import load
 from tests.test_session import FakeAsr, FakeBrain, FakeHermes, FakeTts
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'uses Linux loopback socket ownership')
+@unittest.skipUnless(sys.platform in ('linux', 'win32'), 'uses OS loopback socket ownership')
 class NativeNamesTest(unittest.IsolatedAsyncioTestCase):
     def test_model_files_alone_do_not_enable_asr(self):
         from hermes_plugin.native import make_roles

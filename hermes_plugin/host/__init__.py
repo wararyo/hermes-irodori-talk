@@ -1,9 +1,9 @@
 """OS に依存する処理の境界。
 
 呼び出し側は、ここで選んだモジュールだけを使い、OS を直接判定しない。
-常駐できるのは Linux だけ。Windows は資材の準備 (layout・files・build) までで、残りは Linux 版を
-import できるように置いてあるだけで動かない。それ以外の OS も含め、常駐は supported()、
-準備は build.unsupported_reason() が止める。
+Windows は、Gateway の制御ソケット (gateway) 以外を実装している。委譲ができないため、常駐はまだ
+supported() が止める。それ以外の OS は Linux 版を import できるだけで動かず、準備は
+build.unsupported_reason() が止める。
 
 - layout: 資材のファイル名・配置・ライブラリ検索用の環境変数
 - files: 所有者と権限の確認、非公開ファイル、ロック、Vulkan デバイス
@@ -14,12 +14,10 @@ import できるように置いてあるだけで動かない。それ以外の 
 """
 import sys
 
-from .linux import channel, gateway, process
-
 if sys.platform == "win32":
-    from .windows import build, files, layout
+    from .windows import build, channel, files, gateway, layout, process
 else:
-    from .linux import build, files, layout
+    from .linux import build, channel, files, gateway, layout, process
 
 __all__ = ["build", "channel", "files", "gateway", "layout", "process", "supported"]
 

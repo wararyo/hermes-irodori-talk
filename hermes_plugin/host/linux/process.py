@@ -1,5 +1,6 @@
 """待受ソケットの照合と、子プロセスの起動・子孫の回収。"""
 import ctypes
+import errno
 import os
 import signal
 import socket
@@ -42,6 +43,19 @@ def is_listening(pid, host, port):
     except OSError:
         pass
     return False
+
+
+def is_taken(pid, host, port):
+    """指定子が待ち受ける前に、別のプロセスがポートを使っているか。"""
+    if is_listening(pid, host, port):
+        return False
+    try:
+        bind(host, port).close()
+        return False
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+    return not is_listening(pid, host, port)  # 確認の間に指定子が待ち受けを始めた場合を除く
 
 
 class ProcessScope:

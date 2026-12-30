@@ -56,10 +56,10 @@ def make_roles(env):
     layout = RuntimeLayout(options)
     asr = layout.validate()
     token = str(state / "bridge-token")
-    child_base = {"LANG": "C.UTF-8", "HOME": str(state), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    child_base = {**host_layout.system_env(), "LANG": "C.UTF-8", "HOME": str(state), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     # v0.20.0 は posix_spawnp で curl を探す。絶対パスで speech を実行し、PATH にはディレクトリを与えない。
     speech_env = {**child_base, "PATH": host_layout.NO_COMMANDS, "SPEECH_MODEL_DIR": str(layout.speech_models),
-                  "SPEECH_NO_UPDATE_CHECK": "1", **host_layout.library_env(layout.speech.parent)}
+                  "SPEECH_NO_UPDATE_CHECK": "1", **host_layout.NO_DOWNLOADS, **host_layout.library_env(layout.speech.parent)}
     speech = (str(layout.speech), "serve", SPEECH_MODEL, "--host", HOST, "--port", str(ports["speech"]),
               "--codec-decoder", "w384-48k")
     if voice:
@@ -201,7 +201,7 @@ def run(state, roles, owner_channel):
                          for role in roles if role.name != "speech"}
             speech = roles[0]
             with _listener(speech.port):
-                pass  # speech.cpp は継承 FD を受け取れないので、起動後も inode を確認する。
+                pass  # speech.cpp は継承 FD を受け取れないので、起動後も待受の持ち主を確認する。
             _token(state)
             stack.callback(_shutdown, scope, children)
             while owner.poll():
@@ -217,13 +217,8 @@ def run(state, roles, owner_channel):
                             if not owner.poll():
                                 return 0
                             children[role.name] = _spawn(scope, role, state, listeners[role.name])
-                    elif not process.is_listening(children["speech"].pid, HOST, speech.port):
-                        try:
-                            with _listener(speech.port):
-                                pass
-                        except Conflict:
-                            if not process.is_listening(children["speech"].pid, HOST, speech.port):
-                                raise
+                    elif process.is_taken(children["speech"].pid, HOST, speech.port):
+                        raise Conflict("configured loopback port is occupied")
                 if (challenge := owner.receive()) is not None:
                     health = Health.DOWN
                     if len(children) == len(roles):

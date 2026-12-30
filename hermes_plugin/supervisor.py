@@ -21,16 +21,9 @@ class Health(IntEnum):
 
 
 async def _probe_owner(owner, timeout):
-    async def exchange():
-        loop = asyncio.get_running_loop()
-        challenge = os.urandom(16)
-        await loop.sock_sendall(owner, challenge)
-        while reply := await loop.sock_recv(owner, 18):
-            if len(reply) == 17 and reply[:16] == challenge:
-                return Health(reply[16])
-        return Health.DOWN
     try:
-        return await asyncio.wait_for(exchange(), timeout)
+        reply = await asyncio.wait_for(channel.exchange(owner, os.urandom(16)), timeout)
+        return Health.DOWN if reply is None else Health(reply)
     except (OSError, TimeoutError, ValueError):
         return Health.DOWN
 
