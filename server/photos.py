@@ -25,6 +25,7 @@ class PhotoStore:
         self.cfg = cfg
         self.root = Path(cfg.dir)
         self.lock = threading.Lock()
+        self._saved_ns = 0
 
     def save(self, photo_id, suffix, data):
         with self.lock:
@@ -36,6 +37,9 @@ class PhotoStore:
                 try:
                     tmp.write(data)
                     tmp.close()
+                    # ファイルシステムの時刻は粗く、続けて保存すると同じになる。古い順に消せるよう、必ず前より新しくする。
+                    self._saved_ns = max(time.time_ns(), self._saved_ns + 1000)
+                    os.utime(pending, ns=(self._saved_ns, self._saved_ns))
                     os.replace(pending, self.root / (photo_id + suffix))
                 finally:
                     pending.unlink(missing_ok=True)

@@ -1,13 +1,14 @@
 """Hermes Gateway に監督専用プラットフォームと締め切りフックを登録する。"""
-import sys
 from weakref import WeakSet
+
+from . import host
 
 PLATFORM_NAME = "hermes-irodori-talk"
 NO_DELIVERY = "Hermes Irodori Talk supervises voice processes only; it does not support message delivery."
 
 
 def check_requirements():
-    return sys.platform == "linux"
+    return host.supported()
 
 
 def _create_adapter(ctx, config, profile_home, data_dir):

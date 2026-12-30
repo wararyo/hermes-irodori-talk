@@ -1,4 +1,4 @@
-# CPython 3.12–3.14, Linux x86_64, wheels only. No Torch.
+# CPython 3.12–3.14, Linux x86_64 and Windows x64, wheels only. No Torch.
 aiohttp==3.14.5
 aiohappyeyeballs==2.7.1
 aiosignal==1.4.0

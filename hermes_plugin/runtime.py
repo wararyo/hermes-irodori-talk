@@ -1,14 +1,13 @@
 """セットアップとランチャーが共有する資材・準備記録の契約。ダウンロードは行わない。"""
 import csv
-import ctypes
 import json
 import os
 import re
-import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .host import files as host_files, layout as host_layout
 from .settings import ROOT, ConfigError, Settings
 
 # speech.cpp v0.20.0 の catalog。w384-48k デコーダはこの GGUF に内蔵される。
@@ -18,18 +17,20 @@ SPEECH_FILE = Path("sakasegawa--Irodori-TTS-v5-Small-PDD-2step-GGUF") / (
     "Irodori-TTS-1.3B-PDD-2step-v5-F16.gguf")
 GGUF = "gemma-4-E4B-it-Q4_0.gguf"
 MMPROJ = "mmproj-gemma-4-E4B-it-BF16.gguf"
+LIBRARIES, PYTHON, SPEECH_FILES = host_layout.LIBRARIES, host_layout.PYTHON, host_layout.SPEECH_FILES
+library_path = host_layout.library_path
+access = host_files.access
+render_devices, usable_render_devices = host_files.render_devices, host_files.usable_render_devices
+vulkan_loader_available = host_files.vulkan_loader_available
 MODEL_KEYS = ("gemma", "mmproj", "irodori")
-LIBRARIES = ("libduplex.so", "libllama.so", "libmtmd.so", "libggml.so", "libggml-base.so", "libggml-cpu.so")
-SPEECH_FILES = {"speech": ("runtime/bin/speech", 0o755), "libspeech.so.4": ("runtime/bin/libspeech.so.4", 0o644)}
 SENSEVOICE_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 ASR_FILES = {f"{SENSEVOICE_DIR}/{name}": (f"models/sensevoice/{name}", 0o644)
              for name in ("model.int8.onnx", "tokens.txt")}
-PYTHON = "runtime/venv/bin/python"
 NATIVE_MARKER = "runtime/native.json"
 SPEECH_MARKER = "runtime/speech.json"
 ASR_MARKER = "models/sensevoice/install.json"
-CORE = ROOT / "runtime/requirements-linux.txt"
-ASR = ROOT / "runtime/requirements-sensevoice-linux.txt"
+CORE = ROOT / host_layout.CORE_REQUIREMENTS
+ASR = ROOT / host_layout.ASR_REQUIREMENTS
 
 
 def manifest_data():
@@ -38,39 +39,12 @@ def manifest_data():
 
 
 def native_identity(backend, pins):
-    return {"recipe": 1, "backend": backend, **{name: pin["rev"] for name, pin in pins.items()}}
+    return {"recipe": host_layout.NATIVE_RECIPE, "backend": backend, **{name: pin["rev"] for name, pin in pins.items()}}
 
 
 def native_files(backend):
-    libs = LIBRARIES + (("libggml-vulkan.so",) if backend == "vulkan" else ())
+    libs = LIBRARIES + ((host_layout.VULKAN_LIBRARY,) if backend == "vulkan" else ())
     return {f"runtime/lib/{name}": 0o644 for name in libs}
-
-
-def library_path(relative):
-    return re.fullmatch(r"runtime/lib/(?:lib(?:llama|mtmd|ggml(?:-[a-z\d-]+)?))\.so(?:\.\d+)*", relative)
-
-
-def access(path, mode):
-    return os.access(path, mode, effective_ids=True)
-
-
-def render_devices():
-    try:
-        return [path for path in sorted(Path("/dev/dri").glob("renderD*")) if path.is_char_device() and not path.is_symlink()]
-    except OSError:
-        return []
-
-
-def usable_render_devices(devices):
-    return [path for path in devices if access(path, os.R_OK | os.W_OK)]
-
-
-def vulkan_loader_available():
-    try:
-        ctypes.CDLL("libvulkan.so.1")  # ローダーを解決するだけ。Vulkan API を呼ばずデバイスは開かない。
-        return True
-    except OSError:
-        return False
 
 
 def require_owned_directory(path, *, missing_ok=False):
@@ -80,13 +54,12 @@ def require_owned_directory(path, *, missing_ok=False):
         if missing_ok:
             return
         raise
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
-            or not access(path, os.R_OK | os.X_OK)):
+    if not host_files.directory_is_trusted(path, info):
         raise ConfigError(f"directory must be owned by this user, accessible, not a symlink, and not writable by others: {path}")
 
 
 def validate_state(path, *, missing_ok=False):
-    if not path.is_absolute() or path == Path("/") or path.resolve() != path:
+    if not path.is_absolute() or path == Path(path.anchor) or path.resolve() != path:
         raise ConfigError("state directory must be an absolute canonical path without symlinks other than /")
     require_owned_directory(path, missing_ok=missing_ok)
 
@@ -103,10 +76,7 @@ def safe_file(root, relative, mode=None):
         require_owned_directory(path)
     path /= parts[-1]
     info = path.lstat()
-    needed = os.R_OK | (os.X_OK if mode is not None and mode & 0o100 else 0)
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o7022
-            or (mode is not None and (not info.st_size or info.st_mode & 0o700 != mode & 0o700))
-            or not access(path, needed)):
+    if not host_files.file_is_trusted(path, info, mode):
         raise ConfigError(f"unsafe runtime file: {path}")
     return path, info
 
@@ -143,7 +113,7 @@ def wheel_files(root, pins):
     if not version or settings.get("include-system-site-packages") != "false":
         raise ConfigError("invalid isolated Python environment")
     files = {PYTHON: 0o755, "runtime/venv/pyvenv.cfg": None}
-    site = Path(f"runtime/venv/lib/python{version[1]}/site-packages")
+    site = Path(host_layout.site_packages(version[1]))
     for name, pinned in pins.items():
         dist = site / f"{name}-{pinned}.dist-info"
         record, info = safe_file(root, dist / "RECORD")
@@ -197,7 +167,7 @@ def snapshot(root, group, manifest, *, backend="vulkan", model_dir=None):
                 identity = native_identity(backend, manifest["source"])
                 expected = native_files(backend)
             elif group == "speech":
-                marker, identity, expected = SPEECH_MARKER, assets[f"speech_{backend}"]["sha256"], dict(SPEECH_FILES.values())
+                marker, identity, expected = SPEECH_MARKER, assets[host_layout.SPEECH_ARTIFACTS[backend]]["sha256"], dict(SPEECH_FILES.values())
             elif group == "asr-model":
                 marker, identity, expected = ASR_MARKER, assets["sensevoice"]["sha256"], dict(ASR_FILES.values())
             else:
@@ -216,7 +186,7 @@ def snapshot(root, group, manifest, *, backend="vulkan", model_dir=None):
                 directory = "runtime/lib" if group == "native" else "runtime/bin"
                 require_owned_directory(root / directory)
                 if any(f"{directory}/{path.name}" not in inventory for path in (root / directory).iterdir()
-                       if re.search(r"\.so(?:\.|$)", path.name)):
+                       if host_layout.is_shared_library(path.name)):
                     raise ConfigError("unverified shared library")
         files = {relative: stamp(root, relative, mode) for relative, mode in inventory.items()}
     return {"version": 1, "identity": identity, "files": files}
@@ -240,7 +210,7 @@ class RuntimeLayout:
 
     @property
     def speech(self):
-        return self.options.state_dir / "runtime/bin/speech"
+        return self.options.state_dir / host_layout.SPEECH
 
     @property
     def lib(self):
@@ -263,9 +233,9 @@ class RuntimeLayout:
             if not prepared(state, group, manifest, model_dir=self.options.model_dir):
                 raise ConfigError(f"runtime setup required: missing, changed or unsafe {label}; rerun the corresponding setup operation")
         if not vulkan_loader_available():
-            raise ConfigError("runtime setup required: Vulkan loader libvulkan.so.1 is unavailable")
+            raise ConfigError(f"runtime setup required: Vulkan loader {host_layout.VULKAN_LOADER} is unavailable")
         if not usable_render_devices(render_devices()):
-            raise ConfigError("runtime setup required: no renderD* device has effective read/write permission")
+            raise ConfigError(f"runtime setup required: {host_files.DEVICES_REQUIRED}")
         voice = self.options.voice_sample
         if voice is not None and not (voice.is_file() and voice.stat().st_size > 0 and access(voice, os.R_OK)):
             raise ConfigError("voice_sample must be a readable, nonempty file")

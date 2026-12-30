@@ -24,6 +24,19 @@ size = 7381692
 sha256 = "656efca32843612ef119de566b90fbe0599b9d451b647144cdb102903b2ac7e9"
 path = "runtime/downloads/speech-0.20.0-linux-x64-cpu.zip"
 
+# source.llama.rev と同じコミットの公式リリース b13642。
+[artifact.llama_windows_vulkan]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip"
+size = 31158122
+sha256 = "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8"
+path = "runtime/downloads/llama-b13642-bin-win-vulkan-x64.zip"
+
+[artifact.speech_windows_vulkan]
+url = "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip"
+size = 21198547
+sha256 = "cf375bfb105aa46ec982c041cd03826d7ff8aff98e31d2cc5cb103bafa3f30c2"
+path = "runtime/downloads/speech-0.20.0-windows-x64-vulkan.zip"
+
 [artifact.gemma]
 url = "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf"
 size = 4590807392

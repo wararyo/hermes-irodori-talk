@@ -10,7 +10,6 @@
 """
 
 import base64
-import hashlib
 import hmac
 import ipaddress
 import itertools
@@ -19,15 +18,19 @@ import os
 import queue
 import re
 import socket
-import stat
 import struct
 import subprocess
+import sys
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+if (_ROOT := str(Path(__file__).resolve().parent.parent)) not in sys.path:
+    sys.path.insert(0, _ROOT)  # -I で直接起動したとき
+from hermes_plugin.host import files, gateway
 
 BASE = Path(os.environ.get(
     "IRODORI_TALK_BRIDGE_BASE",
@@ -202,11 +205,8 @@ def _log(message):
 def _token():
     try:
         if MANAGED:
-            fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as file:
-                info = os.fstat(file.fileno())
-                if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
-                        and info.st_nlink == 1 and 0 < info.st_size <= 512):
+            with os.fdopen(files.open_private(TOKEN_FILE, os.O_RDONLY), "rb") as file:
+                if not 0 < os.fstat(file.fileno()).st_size <= 512:
                     return ""
                 value = file.read(513).decode("ascii").strip()
                 return value if re.fullmatch(r"[!-~]{1,512}", value) else ""
@@ -346,45 +346,12 @@ def _parse_stream_json(stdout):
     return (final_text if final_text is not None else "".join(texts)), exit_code, sid
 
 
-def _control_path(home):
-    """Linux の Gateway v1 は長いパスで gateway.sock.path を発行する。"""
-    path = home / "gateway.sock"
-    if not os.path.lexists(path):
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(home / "gateway.sock.path", flags), "rb") as pointer:
-            node = os.fstat(pointer.fileno())
-            if not stat.S_ISREG(node.st_mode) or node.st_uid != os.getuid() or node.st_mode & 0o077:
-                raise PermissionError("unsafe Gateway socket pointer")
-            raw = pointer.read(4097)
-        path = Path(raw.decode("utf-8").strip())
-        home_hash = hashlib.sha256(str(home).encode("utf-8")).hexdigest()[:16]
-        if len(raw) > 4096 or not path.is_absolute() or path.name != "control.sock" \
-                or path.parent.name != f"hermes-gw-{home_hash}":
-            raise PermissionError("invalid Gateway socket pointer")
-        directory = path.parent.lstat()
-        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
-            raise PermissionError("unsafe Gateway socket directory")
-    node = path.lstat()
-    if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid() or node.st_mode & 0o077:
-        raise PermissionError("unsafe Gateway control socket")
-    return path
-
-
 def _control_query(home, verb, **params):
     """Read-only discovery or one-use ticket; never repair locks or start any process."""
-    path = _control_path(home)
     request = {"protocol": 1, "id": 1, "verb": verb}
     if params:
         request["params"] = params
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-        peer.settimeout(2)
-        peer.connect(str(path))
-        _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != os.getuid():
-            raise PermissionError("wrong Gateway control peer")
-        peer.sendall(json.dumps(request).encode() + b"\n")
-        with peer.makefile("rb") as stream:
-            raw = stream.readline(512 * 1024 + 1)
+    raw = gateway.exchange(home, json.dumps(request).encode() + b"\n", 512 * 1024)
     if len(raw) > 512 * 1024 or not raw.endswith(b"\n"):
         raise ConnectionError("invalid Gateway control reply")
     reply = json.loads(raw)
