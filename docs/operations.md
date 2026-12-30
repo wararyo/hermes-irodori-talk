@@ -1,6 +1,6 @@
 # 導入・運用
 
-この開発版はソース公開のみです。一般向けのリリースはなく、音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の Gateway でのみ有効です。以下は配布候補を検証するための手順です。[対応環境](compatibility.md)を確認し、一般向けの導入には [GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) で検証済みとされた完全な40桁のコミットIDを使ってください。配布版が出るまでは `main` で代用しません。
+[対応環境と検証範囲](compatibility.md)を確認し、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) の版の完全な40桁のコミットIDを使って導入してください。`main` では代用しません。音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の Gateway でのみ有効です。
 
 ## 導入スキルだけを先に読む
 
@@ -107,7 +107,7 @@ SenseVoice ASR は既定で入れます。`--install-python` と `--download-mod
 
 ## Windows
 
-`0.1.1` より後の版が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。
+`0.2.0` 以降が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。
 
 1. **Python を用意します。** python.org か uv の x64 版 CPython 3.12–3.14 を使います。Microsoft Store 版は、下の `STATE` に書き込めないため使えません。Visual Studio は要りません。
 

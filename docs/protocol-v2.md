@@ -3,7 +3,7 @@
 `/ws` の WebSocket 1本で、制御はJSON（テキスト）、音声はバイナリで送る。
 クライアントは先に `/api/info` を読み、`protocol: 2` ならこの方式を使う。このプロジェクトは v1 を扱わない。
 
-**この開発版では、音声からの Hermes への依頼は Gateway へ送る前に停止する。** `task` や `photo` はローカルの状態を表すことがあり、Gateway への送信・受理の証拠にはならない。
+音声からの Hermes への依頼は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合だけ Gateway へ送り、それ以外は送る前に止まる。`task` や `photo` はローカルの状態を表すことがあり、Gateway への送信・受理の証拠にはならない。
 
 ## 接続
 
