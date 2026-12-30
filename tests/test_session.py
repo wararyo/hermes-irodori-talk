@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -123,9 +124,13 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
 
     async def until(self, cond, limit=2.0):
-        for _ in range(int(limit / 0.01)):
+        # 回数では数えない。Windows の Python 3.12 は時計が約16ms刻みで、短い sleep が待たずに戻ることがある
+        end = time.perf_counter() + limit
+        while True:
             if cond():
                 return
+            if time.perf_counter() >= end:
+                break
             await asyncio.sleep(0.01)
         self.fail(f"時間切れ: {self.msgs[-6:]}")
 
