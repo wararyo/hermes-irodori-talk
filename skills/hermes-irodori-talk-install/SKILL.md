@@ -1,7 +1,7 @@
 ---
 name: hermes-irodori-talk-install
-description: Use when asked to install wararyo/hermes-irodori-talk. 導入の案内、同意、停止手順。
-version: 0.1.0
+description: Use when asked to install wararyo/hermes-irodori-talk. 導入可否の調査、条件確認、同意取得、導入、完了報告までをこのファイルだけで行う。
+version: 0.2.0
 author: Hermes Irodori Talk contributors
 license: MIT
 metadata:
@@ -10,31 +10,160 @@ metadata:
     related_skills: []
 ---
 
-# Hermes Irodori Talk の会話ベース導入
+# Hermes Irodori Talk 導入
 
-「GitHubの wararyo/hermes-irodori-talk を使いたい」と頼まれたときに使う。最初の返事でインストールや起動を始めない。対象の Hermes ホストに対する操作であることを確かめ、利用者が選んだ段階だけ実施する。
+「GitHubの wararyo/hermes-irodori-talk を使いたい」と頼まれたときに使う。最初の返事でインストールや起動を始めず、下の順に、調査→条件確認→同意→導入→報告を進める。各段階で問題があれば、その時点で理由を伝えて止まる。
 
-## 版と対象を確かめる
+対象は **Linux x86_64** の Hermes ホストです。Windows / macOS / ARM は未対応として案内しません。
 
-1. 取得元は `wararyo/hermes-irodori-talk`。README、[GitHub Releases](https://github.com/wararyo/hermes-irodori-talk/releases) と [対応環境](../../docs/compatibility.md) を照合する。`plugin.yaml` の版番号は配布の証拠ではない。公開済みの対象版と、対象ビルドで導入検証済みの完全な40桁のコミットID（SHA-1）が確認できなければ、一般向けの配布版はないと回答して止める。`main`、短縮ID、タグ名、旧SHA-256版や検証用のコミットIDを `--ref` に代用しない。利用者が未公開検証を依頼し、候補を手渡した場合だけ、その候補と新しい隔離ホームを使う。候補を公開したり push したりしない。
-2. [運用手順](../../docs/operations.md)を固定した候補・配布コミットの作業ツリーから読む。スキルだけが Hermes ホームにコピーされている場合、相対リンクはコピー先ではなく元の Git 作業ツリー基準。出所や Git HEAD を確認できない場合は続けない。スキルは隔離セッションに明示的に先読み込みする。既存プロファイルへの常設、`skills.auto_load` の変更、既存設定や認証のコピー、無承認のワンショット実行は行わない。
-3. `hermes --version`、`hermes plugins install --help`、対象プロファイルの `config path` / Gateway の運用方法を確認する。Linux x86_64 / Vulkan、CPython、ディスク、render ノードへの Gateway ユーザーの実効権限を確認する。端末ツールが別ホストやサンドボックスを指している場合は、Gateway ホストに対して確認し直す。既存プロファイル、利用中の Gateway、プロバイダーの設定やトークンを勝手に変えない。
+## 1. 導入可能かどうか調べる
 
-## 順番に確認する
+次を確認し、満たさない項目があれば「導入できない理由」を具体的に伝えて止まります。
 
-| 段階 | 先に伝えること／同意後に行うこと |
-| --- | --- |
-| プラグイン配置 | プロファイル名、取得元、版と固定 SHA を伝える。承認後、`hermes -p "$PROFILE" plugins install --ref "$PIN" --no-enable --no-deps wararyo/hermes-irodori-talk`。`plugins list --user --json` で無効・版・pin を確認する。スキャンで止まったら報告し、迂回しない。 |
-| 資材準備 | [実際の `ctx.state.data_dir` の解決](../../docs/operations.md#データの保存先を確認する)と `setup_runtime.py --check` を先に行う。上流の条件と容量を説明する。必須 GGUF **8,431,519,168 bytes**、Vulkan ZIP 込み **8,465,142,897 bytes**、任意の SenseVoice 込み **8,628,145,780 bytes**。ソース・wheel は別、空き容量の目安は **14 GiB 以上**。PyPI の wheel、GitHub のソース／配布 ZIP、Hugging Face のモデル、任意 ASR を区別して承認を取り、[上流手順](../../docs/upstream.md)の `--apply` に承認された動作だけを付ける。 |
-| 起動・常駐 | 取得の同意だけでは起動しない。通話していない間も専用 GPU の VRAM や内蔵 GPU の共有メモリーを使い、容量は未計測だと伝える。数値を推測しない。必要なら利用者の許可を得た実機で起動前・待機中・停止後を比較する。同意後に [有効化と起動](../../docs/operations.md#有効化と起動)を行う。停止方法を渡す。 |
-| 別端末アクセス | 任意、初期値はローカルのみ。誰がアクセスするか、画面・履歴・写真・委譲の範囲を説明する。別の同意がある場合だけ同一オリジンの [アクセス制限付き HTTPS](../../docs/privacy.md#別端末から開く場合)を検討する。公衆インターネット、共有 LAN への直公開、内部ポートの転送はしない。 |
+- **OS・CPU・glibc**：`uname -s` が `Linux`、`uname -m` が `x86_64`、`ldd --version` の glibc が 2.34 以上。
+- **Python**：`python3 --version` が 3.12〜3.14（`venv` / `ensurepip` 付き。free-threaded 版を除く）。
+- **空き容量**：状態領域を置くディスク（既定はプロファイルホーム側）に **14 GiB 以上**の空き。必須モデル GGUF は 8,431,519,168 bytes、配布 ZIP 等込みで約 8.47 GB、任意の SenseVoice ASR 込みで約 8.63 GB。ビルド用の一時ファイルが別に要ります。`df -h` で確認します。
+- **空き RAM**：`free -h` の available を確認します。モデル重みの合計が約 8.4 GB のため、available がそれを下回る場合は導入不可の目安として止め、理由を伝えます（目安であり、実使用量は保証しません）。
+- **ビルド環境**：Git、CMake 3.22.1 以上、Ninja、CTest、C/C++ コンパイラー、`glslc`、Vulkan 開発用ヘッダー／ライブラリー、実行時の Vulkan ローダー (`libvulkan.so.1`) と GPU 用 ICD／ドライバー。不足していれば、揃える手段を確認してから進みます（資材準備の `--check` が自動で表示します）。
 
-どの段階でも承認がなければ、その操作は行わない。録音や外部プロバイダー、写真のテストにも別途確認を取る。起動に同意があった場合は、先に `/healthz`、`/api/info` と PWA を確認し、別端末アクセスの同意がなければローカルの会話画面だけを案内する。`--check` や `/healthz` の成功を GPU・音声・委譲の実動作確認と取り違えない。障害時は [診断](../../docs/operations.md#診断)へ。報告にはトークン、セッション内容、写真、録音を含めない。
+すべて満たせば次へ進みます。
 
-## 表示名、声、アバターを聞かれたら
+## 2. 導入条件を確認する
 
-既存 `SOUL.md` は上書き・追記・移行しない。声の会話だけの変更は `name`、`persona`、`voice_sample` と `STATE/faces` を使う。同梱サンプルの「音梨みずは」（人格文・声・10種の表情）は既定で使われ、`voice_sample` や `STATE/faces` の指定が優先される。非公開の声・顔・人格を探したりコピーしたりしない。自分の素材を使う場合も、本人の許諾のある音声・画像だけにする。標準以外の人格・声・顔はローカル専用とし、別端末共有、リポジトリやプロバイダーへのアップロード、サンプルへの流用を行わない。[見た目と声の設定](../../docs/operations.md#名前声アバター)と [データの扱い](../../docs/privacy.md)を参照する。
+- **別端末アクセスの手段**：`tailscale status` と `cloudflared --version` で Tailscale Serve / Cloudflare Tunnel の有無を確認します。どちらも無ければ、**LAN 内（または同一ホストのループバック）からのみ**アクセス可能になります。その旨を次の確認事項に含めます。公衆インターネットへの直公開、内部ポートの転送はしません。
+- **GPU の可否**：Vulkan が使える GPU と `/dev/dri/renderD*` への実行ユーザーの権限があるかを確認します（資材準備の `--check` が表示し、GPU デバイス自体は開きません）。使えなければ **CPU 構成**で進めます。その場合もビルドは可能ですが、レイテンシーが大きくなり実用性は未検証であることを伝えます。
+- **人格（SOUL.md）**：対象プロファイルの `SOUL.md` を読みます。
+  - Hermes の初期設定、またはそれにほとんど近い内容であれば、同梱サンプルの **「音梨みずは」**（人格文・声・10種の表情を同梱）での利用を案内するのが望ましいです。表示名 `name` を「音梨みずは」にし、声と表情は同梱素材を既定で使います。
+  - それ以外の場合、またはユーザーから人格の指定を受けている場合は、その人格での使用を案内します。`SOUL.md` 自体は上書き・追記・移行しません。声の会話側の人格は設定 `name` / `persona` で指定します。
+- **みずは以外の場合の素材**：表情画像と音声データがあるかを確認します。
+  - 表情は状態領域の `STATE/faces/` に `neutral.png` 等（WebP / PNG / JPEG）を置きます。`neutral` が必須で、他は任意（無ければ `neutral` を使います）。空の `faces` ディレクトリは起動エラーになります。
+  - 音声は、本人の許可を得た WAV または対応する `voice.gguf` の絶対パスを `voice_sample` に設定します。**実在の人の声を、その人の許可なく使用しないよう案内します。** 素材が無く、既定声・同梱みずはでよい場合はその確認を取ります。
+- **会話モデル**：利用可能な設定済みモデルのうち、可能な限りレイテンシーの低いものを選びます。高性能である必要はありません。2026-12-30 時点の推奨は OpenRouter の `deepseek/deepseek-v4.1-flash-1214` です。既存の設定で十分に速いものがあれば、変更せずそれを使います。
 
-## 渡す情報
+## 3. 確認すべき事項をユーザーに確認する
 
-固定した版と SHA、対象プロファイル、どの段階まで同意・確認できたかを伝える。起動した場合は PWA のローカル URL、[止め方](../../docs/operations.md#無効化とメモリーの解放)、録音と外部送信の設定を伝える。未公開検証では、実行していない取得・起動・共有・通話を「確認済み」と書かない。
+導入前にまとめて確認し、同意を得てから次へ進みます。
+
+- モデル等（必須 GGUF 3本、配布 ZIP、wheel、ビルド用ソース）をダウンロードしてよいか
+- Hermes を起動している間、一定の VRAM または RAM を使い続けることになるが構わないか（待機時・ピーク時の使用量は未計測であることも伝えます）
+- 人格について：既定の「音梨みずは」でよいか、別の人格／アバター画像や音声データを使うか
+- Tailscale Serve や Cloudflare Tunnel を使わない場合、LAN 内のみでのアクセスとなるが構わないか
+- 使用するモデルが従量課金制の場合、料金が発生すること（多くの場合、1会話あたり 0.2 円程度が目安）
+
+録音の有効化や外部への公開にもそれぞれ別途確認を取ります。録音は既定で無効です。
+
+## 4. 導入
+
+### 4.1 版の固定
+
+Release `0.1.0` の対象コミットを解決し、完全な40桁の SHA-1 を `PIN` にします。
+
+```sh
+git ls-remote https://github.com/wararyo/hermes-irodori-talk.git 'refs/tags/0.1.0^{}'
+```
+
+（注釈付きタグでなければ `refs/tags/0.1.0` の行を使います。）`main` やタグ名、短縮 ID を `--ref` に使ってはいけません。
+
+### 4.2 プラグインを無効のまま配置する
+
+対象プロファイルを `PROFILE` とし、Gateway ホストの端末で実行します。
+
+```sh
+h() { hermes -p "$PROFILE" "$@"; }
+h --version
+h config path
+h plugins install --help
+h plugins install --ref "$PIN" --no-enable --no-deps wararyo/hermes-irodori-talk
+h plugins list --user --json
+```
+
+`hermes-irodori-talk` が `not enabled` で表示され、版と pin が一致することを確認します。スキャンで止まったら報告し、迂回するオプションは使いません。
+
+### 4.3 データの保存先（STATE）を解決する
+
+推測で決めず、実際の `ctx.state.data_dir` を解決します。`SOURCE` は `h --version` の `Install directory:` に表示される Hermes 本体のディレクトリです。
+
+```sh
+CONFIG=$(h config path)
+PROFILE_HOME=$(dirname "$CONFIG")
+PLUGIN_DIR="$PROFILE_HOME/plugins/hermes-irodori-talk"
+git -C "$PLUGIN_DIR" rev-parse HEAD   # PIN と一致すること
+HERMES_PY=$(hermes --print-runtime-command | python3 -c 'import json, sys; print(json.load(sys.stdin)[0])')
+STATE=$(HERMES_HOME="$PROFILE_HOME" "$HERMES_PY" -I -B - "$SOURCE" <<'PY'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import hermes_bootstrap
+from hermes_constants import get_hermes_home
+from hermes_cli.plugins import PluginContext, PluginManager
+from hermes_cli.plugins_discovery import scan_directory
+home = get_hermes_home()
+assert home == Path(os.environ["HERMES_HOME"])
+[manifest] = [m for m in scan_directory(home / "plugins", "user") if m.name == "hermes-irodori-talk"]
+ctx = PluginContext(manifest, PluginManager())
+assert ctx.plugin_id == "hermes-irodori-talk"
+if ctx.get_config("state_dir", ""):
+    raise SystemExit("state_dir override is configured; review it first")
+state = ctx.state.data_dir
+assert state.is_absolute() and state == state.resolve()
+print(state)
+PY
+)
+```
+
+出力が得られず、または既存の `state_dir` 上書きがある場合は、データを勝手に移さず止めて確認します。
+
+### 4.4 資材を準備する
+
+Gateway と同じ OS ユーザーで実行します。`--check` は取得を行いません。
+
+```sh
+cd "$PLUGIN_DIR"
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
+```
+
+同意を得た操作だけを `--apply` 付きで順に実行します（中断した場合は同じコマンドの再実行で `.part` から再開されます）。
+
+```sh
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --build-native
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-runtime
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models
+python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check
+```
+
+任意の SenseVoice ASR を使う場合だけ、各行と最後の `--check` に `--with-asr` を付けます。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
+
+### 4.5 表情画像を作る（希望した場合）
+
+ユーザーが画像生成ツールを用いて表情を生成することを望んでいる場合は、同一キャラクターの表情を各タグで生成し、`STATE/faces/<tag>.png` として保存します。タグは `neutral`（必須）、`happy`、`laugh`、`shy`、`surprised`、`sad`、`angry`、`thinking`、`troubled`、`sleepy` です。生成には本人の許諾のある素材のみを使い、非公開の画像を探したりコピーしたりしません。
+
+### 4.6 設定と有効化
+
+人格・声の設定は `plugins.entries.hermes-irodori-talk.settings` に入れます。みずは既定なら `name` を「音梨みずは」にし、声と表情は同梱素材を既定で使います（`voice_sample` を設定すればそちらが優先されます）。
+
+```sh
+h config set plugins.entries.hermes-irodori-talk.settings.name "音梨みずは"
+# 必要に応じて persona / voice_sample を設定する
+h plugins enable --no-allow-tool-override hermes-irodori-talk
+h config set platforms.hermes-irodori-talk.enabled true
+h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
+```
+
+このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は、利用者に影響を確認してから所有プロファイルで再起動します（二重起動しません）。起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
+
+音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送られます。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。
+
+## 5. 完了報告
+
+- 固定した版と SHA、対象プロファイル、どの段階まで同意・確認できたかを伝えます。起動した場合は会話画面の URL、止め方、録音と外部送信の設定を伝えます。
+- **Tailscale Serve を使う場合は、有効化コマンドの実行をお願いします。** ネットワーク設定は利用者自身の端末で実行してもらうのが原則です。案内するコマンドの例：`tailscale serve --bg http://127.0.0.1:18765`（実行後に表示される HTTPS URL がスマートフォン等からのアクセス先になります）。
+- スマートフォン等でアクセスできる URL を案内します。Tailscale 利用時は上の HTTPS URL、LAN のみの場合は同一 LAN 内で `http://<ホストの LAN IP>:18765` です。
+- 止め方は次です（ブラウザを閉じるだけでは子プロセスは止まりません）。
+
+```sh
+h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled false
+h config set platforms.hermes-irodori-talk.enabled false
+```
+
+報告にトークン、セッション内容、写真、録音は含めません。実行していない取得・起動・通話を「確認済み」と書かないでください。
