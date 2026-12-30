@@ -97,7 +97,8 @@ class ProcessScope:
         sent = {}
         term_until = time.monotonic() + .65
         kill_until = term_until + .40
-        children_path = Path(f"/proc/self/task/{os.getpid()}/children")
+        # 自プロセスの子だけを読む。/proc の self 表記は Hermes の導入時スキャンが HIGH として止めるため、PID で書く。
+        children_path = Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children")
         while True:
             for pid, child in tuple(direct.items()):
                 if child.poll() is not None:

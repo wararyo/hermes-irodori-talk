@@ -39,7 +39,7 @@ metadata:
 
 ## 2. 導入条件を確認する
 
-- **別端末アクセスの手段**：`tailscale status` と `cloudflared --version` で Tailscale Serve / Cloudflare Tunnel の有無を確認します。どちらも無ければ、**LAN 内（または同一ホストのループバック）からのみ**アクセス可能になります。その旨を次の確認事項に含めます。公衆インターネットへの直公開、内部ポートの転送はしません。
+- **別端末アクセスの手段**：Tailscale Serve / Cloudflare Tunnel の有無を確認します。どちらも無ければ、**LAN 内（または同一ホストのループバック）からのみ**アクセス可能になります。その旨を次の確認事項に含めます。公衆インターネットへの直公開、内部ポートの転送はしません。
 - **GPU の可否**：Vulkan が使える GPU と `/dev/dri/renderD*` への実行ユーザーの権限があるかを確認します（資材準備の `--check` が表示し、GPU デバイス自体は開きません）。使えなければ **CPU 構成**で進めます。その場合もビルドは可能ですが、レイテンシーが大きくなり実用性は未検証であることを伝えます。
 - **人格（SOUL.md）**：対象プロファイルの `SOUL.md` を読みます。
   - Hermes の初期設定、またはそれにほとんど近い内容であれば、同梱サンプルの **「音梨みずは」**（人格文・声・10種の表情を同梱）での利用を案内します。表示名 `name` を「音梨みずは」にし、声と表情は同梱素材を既定で使います。
@@ -105,7 +105,7 @@ from hermes_constants import get_hermes_home
 from hermes_cli.plugins import PluginContext, PluginManager
 from hermes_cli.plugins_discovery import scan_directory
 home = get_hermes_home()
-assert home == Path(os.environ["HERMES_HOME"])
+assert home == Path(os.environ.get("HERMES_HOME", ""))
 [manifest] = [m for m in scan_directory(home / "plugins", "user") if m.name == "hermes-irodori-talk"]
 ctx = PluginContext(manifest, PluginManager())
 assert ctx.plugin_id == "hermes-irodori-talk"
