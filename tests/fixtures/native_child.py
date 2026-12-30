@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from hermes_plugin.host import layout
+from hermes_plugin.host import channel, layout
 from hermes_plugin.native import Role, owner_socket, run
 from hermes_plugin.supervisor import OWNER_FD, Supervisor
 
@@ -32,8 +32,8 @@ def launch(state, behavior, ports):
             'IRODORI_TALK_BRIDGE_BASE': str(state), 'IRODORI_TALK_BRIDGE_PORT': str(role.port),
         })
         roles = (roles[0], role, roles[2])
-    with owner_socket(int(os.environ[OWNER_FD])) as channel:
-        return run(state, roles, channel)
+    with owner_socket(int(os.environ[OWNER_FD])) as owner:
+        return run(state, roles, channel.Owner(owner))
 
 
 async def own(state, behavior, ports):

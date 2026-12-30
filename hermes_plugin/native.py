@@ -181,9 +181,8 @@ def _shutdown(scope, children):
         raise Conflict("native descendants did not exit within the shutdown budget")
 
 
-def run(state, roles, owner_channel):
+def run(state, roles, owner):
     """本番では make_roles() のみがコマンドを構成。テストはここへプロセス fixture を渡せる。"""
-    owner = channel.Owner(owner_channel)
     children = {}
     if not owner.poll():
         return 0
@@ -247,10 +246,12 @@ def main():
     os.umask(0o077)
     try:
         with owner_socket(int(os.environ[OWNER_FD])) as owner_channel:
-            if not channel.Owner(owner_channel).poll():
+            # poll() は届いた分を読み込むことがある。作り直すと失われるので、最後まで同じ Owner を使う。
+            owner = channel.Owner(owner_channel)
+            if not owner.poll():
                 return 0
             state, roles = make_roles(os.environ)
-            return run(state, roles, owner_channel)
+            return run(state, roles, owner)
     except ConfigError:
         print("required native runtime files are unavailable", file=sys.stderr, flush=True)
     except (OSError, ValueError, KeyError):

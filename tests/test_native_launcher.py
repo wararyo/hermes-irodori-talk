@@ -141,6 +141,33 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(supervisor.state, 'stopped')
         self.assertFalse(any(map(self.running, children)))
 
+    async def test_challenge_split_across_the_startup_check_is_answered(self):
+        """起動直後の所有者確認で読んだ分も、本処理に引き継がれる。"""
+        from hermes_plugin import native
+        from hermes_plugin.host import channel
+        gateway, child = channel.pair()
+        self.addCleanup(gateway.close)
+        whole = sys.platform == 'linux'  # SEQPACKET は分割されない
+        challenge = os.urandom(16)
+        gateway.send(challenge if whole else challenge[:5])
+        await asyncio.sleep(.05)
+        seen = []
+
+        def roles(_env):
+            if not whole:
+                gateway.send(challenge[5:])
+            return self.state, ()
+
+        def run(_state, _roles, owner):
+            seen.append(owner.receive(1000))
+            return 0
+
+        env = {native.OWNER_FD: str(child.detach())}
+        with mock.patch.dict(os.environ, env), mock.patch.object(native, 'make_roles', roles), \
+                mock.patch.object(native, 'run', run), mock.patch.object(native.os, 'umask'):
+            self.assertEqual(native.main(), 0)
+        self.assertEqual(seen, [challenge])
+
     async def test_foreign_port_is_neither_adopted_nor_stopped(self):
         foreign = http.server.HTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)
         self.addCleanup(foreign.server_close)
@@ -276,7 +303,7 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
                                        **inherit(listener), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 def health():
-                    conn = http.client.HTTPConnection(host, port, timeout=1)
+                    conn = http.client.HTTPConnection(host, port, timeout=START)
                     try:
                         conn.request('GET', '/health')
                         with conn.getresponse() as result:
