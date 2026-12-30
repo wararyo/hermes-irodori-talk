@@ -1,7 +1,7 @@
 """OS に依存する処理の境界。
 
 呼び出し側は、ここで選んだモジュールだけを使い、OS を直接判定しない。
-Windows もすべて実装しているが、通しの確認が済むまで、常駐は supported() が止める。それ以外の OS は Linux 版を import できるだけで動かず、準備は
+Linux と Windows がある。それ以外の OS は Linux 版を import できるだけで動かず、準備は
 build.unsupported_reason() が止める。
 
 - layout: 資材のファイル名・配置・ライブラリ検索用の環境変数
@@ -23,4 +23,4 @@ __all__ = ["build", "channel", "files", "gateway", "layout", "process", "support
 
 def supported():
     """音声ランタイムを常駐させられる OS か。"""
-    return sys.platform == "linux"
+    return sys.platform in ("linux", "win32")

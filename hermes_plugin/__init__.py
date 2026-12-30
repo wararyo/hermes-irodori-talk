@@ -41,7 +41,7 @@ def register(ctx):
         name=PLATFORM_NAME, label="Hermes Irodori Talk",
         adapter_factory=adapter_factory,
         check_fn=check_requirements,
-        install_hint="Hermes Irodori Talk requires Linux, Hermes Gateway and separate runtime setup.",
+        install_hint="Hermes Irodori Talk requires Linux x86_64 or Windows x64, Hermes Gateway and separate runtime setup.",
         validate_target_ref_fn=_reject_target,
     )
     from .deadline import DeadlineHook

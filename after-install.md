@@ -1,5 +1,7 @@
 # インストールの次にすること
 
+Windows では、2〜4 の代わりに [Windows の導入手順](docs/operations.md#windows)に従います。
+
 Hermes Irodori Talk は未リリースです。以下は公開前の検証用手順です。パッケージがインストールされたことは、モデルが揃ったことや、通話できることを意味しません。
 
 1. インストールに使ったプロファイルで `hermes -p "$PROFILE" plugins list --user --json` を実行し、`hermes-irodori-talk` が `not enabled` になっていることを確認します。プラグイン、Gateway プラットフォーム、`runtime_enabled` はまだ有効にしません。

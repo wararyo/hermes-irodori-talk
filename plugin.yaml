@@ -3,7 +3,7 @@ label: Hermes Irodori Talk
 kind: platform
 provides_hooks: [pre_tool_call]
 version: "0.1.1"
-description: "Runs the local Hermes Irodori Talk voice runtime under Hermes Gateway on Linux. Setup and activation are separate."
+description: "Runs the local Hermes Irodori Talk voice runtime under Hermes Gateway on Linux or Windows. Setup and activation are separate."
 config_schema:
   runtime_enabled:
     type: bool

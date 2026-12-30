@@ -247,8 +247,7 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(sys.modules, modules), mock.patch.object(RuntimeLayout, 'validate'):
             adapter = ctx.register_platform.call_args.kwargs['adapter_factory'](SimpleNamespace(enabled=True))
             from hermes_plugin import adapter as adapter_module
-            with mock.patch.object(adapter_module, 'Supervisor', return_value=self.supervisor()), \
-                    mock.patch.object(hermes_plugin.host, 'supported', return_value=True):
+            with mock.patch.object(adapter_module, 'Supervisor', return_value=self.supervisor()):
                 self.addAsyncCleanup(adapter.disconnect)
                 self.assertTrue(await adapter.connect())
                 await self.until(lambda: adapter.state == 'ready')
