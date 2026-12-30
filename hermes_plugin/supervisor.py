@@ -5,11 +5,12 @@ import asyncio
 import errno
 import logging
 import os
-import socket
 from enum import IntEnum
 
+from .host import channel
+
 _LOG = logging.getLogger(__name__)
-OWNER_FD = "IRODORI_TALK_MANAGED_OWNER_FD"
+OWNER_FD = channel.OWNER_FD
 CONFIG_EXIT = 78
 
 
@@ -113,14 +114,13 @@ class Supervisor:
         self._set("stopped")
 
     async def _attempt(self):
-        owner, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        owner, child = channel.pair()
         with owner, child:
-            owner.setblocking(False)
             # shield + late-close: 方針変更・イベントループ終了時も子に所有者がいないことを伝える。
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *self.argv, cwd=self.cwd, env={**self.env, OWNER_FD: str(child.fileno())},
-                start_new_session=True, pass_fds=(child.fileno(),), stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE))
+                *self.argv, cwd=self.cwd, env={**self.env, **channel.child_env(child)},
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                **channel.child_options(child)))
             try:
                 proc = await asyncio.shield(spawn)
             except asyncio.CancelledError:

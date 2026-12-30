@@ -6,7 +6,6 @@ import bz2
 from contextlib import contextmanager, ExitStack
 import csv
 from dataclasses import dataclass, replace
-import errno
 import hashlib
 from http.client import HTTPException
 import importlib.util
@@ -31,10 +30,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):  # Also support direct invocation with -I.
     sys.path.insert(0, str(ROOT))
 from hermes_plugin import runtime as contract
+from hermes_plugin.host import build as host_build, files as host_files, layout as host_layout
 from hermes_plugin.runtime import (ASR, ASR_FILES, ASR_MARKER, CORE, MODEL_KEYS, NATIVE_MARKER, PYTHON,
                                    SENSEVOICE_DIR, SPEECH_FILES, SPEECH_MARKER, access, library_path,
                                    native_files, requirements)
 from hermes_plugin.settings import ConfigError
+
+fsync_directory = host_files.fsync_directory
 
 BLOCK = 1024 * 1024
 SPEECH_UNPACKED = 128 * BLOCK
@@ -118,8 +120,7 @@ def digest(path):
 
 def matches(path, size, sha256):
     info = regular(path)
-    return (info is not None and info.st_uid == os.geteuid() and info.st_size == size
-            and not info.st_mode & 0o7022 and access(path, os.R_OK)
+    return (info is not None and info.st_size == size and host_files.file_is_trusted(path, info)
             and digest(path) == sha256)
 
 
@@ -138,14 +139,6 @@ class HTTPSRedirect(HTTPRedirectHandler):
 def urlopen_https(request, timeout):
     require_https(request.full_url)
     return build_opener(HTTPSRedirect()).open(request, timeout=timeout)
-
-
-def fsync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def transfer(response, writer, remaining, deadline):
@@ -197,12 +190,12 @@ def download(root, asset, *, opener=None):
         length = response.headers.get('Content-Length')
         if length is not None and length != str(expected):
             raise SetupError(f'unexpected Content-Length (pinned size) for {asset.name}')
-        fd = os.open(part, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = host_files.open_nofollow(part, os.O_CREAT | os.O_WRONLY)
         with os.fdopen(fd, 'wb') as writer:
             info = os.fstat(writer.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise SetupError(f'refusing non-regular or linked partial download: {part}')
-            os.fchmod(writer.fileno(), 0o600)
+            host_files.set_mode(writer.fileno(), 0o600)
             writer.truncate(offset)
             writer.seek(offset)
             pending = transfer(response, writer, expected, time.monotonic() + 12 * 3600)
@@ -284,7 +277,7 @@ def extract_selected(archive, kind, stage, selected, limit):
                     size -= len(chunk)
                 if size:
                     raise SetupError(f'short archive member: {name}')
-                os.fchmod(writer.fileno(), mode)
+                host_files.set_mode(writer.fileno(), mode)
                 writer.flush()
                 os.fsync(writer.fileno())
             extracted.add(name)
@@ -295,9 +288,7 @@ def extract_selected(archive, kind, stage, selected, limit):
 
 def file_record(path, mode):
     info = regular(path)
-    needed = os.R_OK | (os.X_OK if mode & 0o100 else 0)
-    if (not info or not info.st_size or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o7022 or
-            (stat.S_IMODE(info.st_mode) & 0o700) != (mode & 0o700) or not access(path, needed)):
+    if not info or not host_files.file_is_trusted(path, info, mode):
         raise SetupError(f'missing file or incorrect permissions: {path}')
     return {'size': info.st_size, 'sha256': digest(path), 'mode': mode}
 
@@ -376,8 +367,7 @@ def install_archive(root, asset, marker, kind, selected, limit):
 
 
 def build_tools(backend):
-    tools = ('git', 'cmake', 'ninja', 'ctest', 'cc', 'c++')
-    return tools + (('glslc',) if backend == 'vulkan' else ())
+    return host_build.BUILD_TOOLS + (('glslc',) if backend == 'vulkan' else ())
 
 
 def sources():
@@ -430,8 +420,7 @@ def build_native(root, backend, jobs):
     # Do not inherit Git working-tree overrides, per-user hooks or URL rewrite rules.
     env = {key: val for key, val in env.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
-    flags = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON',
-             '-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON', '-DCMAKE_INSTALL_RPATH=$ORIGIN']
+    flags = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', *host_build.CMAKE_FLAGS]
     with tempfile.TemporaryDirectory(prefix='.build-', dir=parent) as tmp:
         work = Path(tmp)
         llama, duplex = work / 'llama', work / 'duplex'
@@ -446,7 +435,7 @@ def build_native(root, backend, jobs):
         checked_run(['cmake', '--build', llama_build, '--target', 'llama', 'mtmd', 'llama-bench', *parallel], env=env)
         checked_run(['cmake', '-S', duplex, '-B', duplex_build, *flags, f'-DLLAMA_CPP_DIR={llama}',
                      f'-DLLAMA_BUILD_DIR={llama_build}', '-DDUPLEX_BUILD_TESTS=ON'], env=env)
-        env['LD_LIBRARY_PATH'] = str(llama_build / 'bin')
+        env.update(host_layout.library_env(llama_build / 'bin'))
         checked_run(['cmake', '--build', duplex_build, *parallel], env=env)
         checked_run(['ctest', '--test-dir', duplex_build, '--output-on-failure', '--no-tests=error'], env=env)
         stage = work / 'output'
@@ -460,7 +449,7 @@ def build_native(root, backend, jobs):
         copies = {}
         for relative in files:
             path = state_path(stage, relative, mkdir=True)
-            source = duplex_build / path.name if path.name == 'libduplex.so' else lib_dir / path.name
+            source = duplex_build / path.name if path.name == host_layout.SHIM else lib_dir / path.name
             real = source.resolve(strict=True)
             if real.parent != source.parent or not stat.S_ISREG(real.stat().st_mode):
                 raise SetupError(f'unexpected build product: {source}')
@@ -469,15 +458,15 @@ def build_native(root, backend, jobs):
             else:
                 with real.open('rb') as reader, path.open('xb') as writer:
                     shutil.copyfileobj(reader, writer)
-                    os.fchmod(writer.fileno(), 0o644)
+                    host_files.set_mode(writer.fileno(), 0o644)
                     writer.flush()
                     os.fsync(writer.fileno())
                 copies[real] = path
         # dlopen + ABI symbol binding only: no model or Vulkan device initialization.
         check = ('import ctypes, sys; dll = ctypes.CDLL(sys.argv[1]); '
                  'sys.exit(dll.duplex_kv_api_version() != 1)')
-        checked_run([sys.executable, '-I', '-B', '-c', check, stage / 'runtime/lib/libduplex.so'],
-                    env={key: val for key, val in env.items() if not key.startswith('LD_')}, timeout=30)
+        checked_run([sys.executable, '-I', '-B', '-c', check, stage / 'runtime/lib' / host_layout.SHIM],
+                    env=host_build.without_library_env(env), timeout=30)
         publish(root, stage, NATIVE_MARKER, native_identity(backend), files)
     if not native_ready(root, backend):
         raise SetupError('installed native libraries did not verify')
@@ -498,7 +487,7 @@ def python_ready(root, with_asr):
     version = re.fullmatch(r'(3\.(?:12|13|14))\.\d+.*', settings.get('version', ''))
     if not version or settings.get('include-system-site-packages') != 'false':
         return False
-    site = f'runtime/venv/lib/python{version[1]}/site-packages'
+    site = host_layout.site_packages(version[1])
     for name, pinned in requirements(with_asr).items():
         metadata = state_path(root, f'{site}/{name}-{pinned}.dist-info/METADATA')
         info = regular(metadata)
@@ -524,7 +513,7 @@ def install_python(root, with_asr):
     # venv's entry points embed this path, so create it at its final location, not in a renamed stage.
     if venv.exists():
         for child in venv.rglob('*'):
-            if child.is_symlink() and not (child == venv / 'lib64' and os.readlink(child) == 'lib'):
+            if child.is_symlink() and not host_build.is_venv_link(venv, child):
                 raise SetupError(f'unexpected symlink in setup venv: {child}')
     checked_run([sys.executable, '-I', '-B', '-m', 'venv', '--copies', venv], env=env, timeout=300)
     locks = ['-r', CORE] + (['-r', ASR] if with_asr else [])
@@ -575,7 +564,7 @@ def seal(root, group, manifest, **kwargs):
 def report_check(root, args, assets):
     checkpoint = existing_parent(root)
     print(f'State: {root}\nFree space: {shutil.disk_usage(checkpoint).free} bytes ({checkpoint})')
-    print(f'Host: {platform.system()} {platform.machine()}, CPython {platform.python_version()}, euid={os.geteuid()}')
+    print(f'Host: {platform.system()} {platform.machine()}, CPython {platform.python_version()}, {host_files.user_label()}')
     missing_tools = [tool for tool in build_tools(args.backend) if not shutil.which(tool)]
     print('Build tools (needed only for --build-native): ' + (', '.join(missing_tools) + ' missing' if missing_tools else 'found'))
     if args.backend == 'vulkan':
@@ -590,8 +579,8 @@ def report_check(root, args, assets):
     manifest = setup_manifest(assets)
     results = [
         (PYTHON, python_ready(root, args.with_asr)),
-        ('runtime/lib/libduplex.so + llama shared libraries', native_ready(root, args.backend)),
-        ('runtime/bin/speech + libspeech.so.4', installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))),
+        (f'runtime/lib/{host_layout.SHIM} + llama shared libraries', native_ready(root, args.backend)),
+        (f'runtime/bin/{" + ".join(SPEECH_FILES)}', installed(root, SPEECH_MARKER, speech.sha256, installed_files(SPEECH_FILES))),
     ]
     for base, asset in model_assets(root, args.model_dir, assets):
         results.append((asset.path, matches(state_path(base, asset.path), asset.size, asset.sha256)))
@@ -604,7 +593,7 @@ def report_check(root, args, assets):
                     contract.prepared(root, group, manifest, backend=args.backend, model_dir=args.model_dir))
                    for group in groups)
     if args.backend == 'vulkan':
-        results.append(('Vulkan loader libvulkan.so.1', contract.vulkan_loader_available()))
+        results.append((f'Vulkan loader {host_layout.VULKAN_LOADER}', contract.vulkan_loader_available()))
     for name, present in results:
         print(f'{"OK" if present else "Missing/invalid"}: {name}')
     return 0 if usable and all(present for _, present in results) else 1
@@ -618,20 +607,14 @@ def remaining_download(root, asset):
 
 @contextmanager
 def apply_lock(root):
-    import fcntl
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     contract.validate_state(root)
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno == errno.EAGAIN:
-                raise SetupError(f'another setup is already running: {root}') from exc
-            raise
+        lock = host_files.lock_directory(root)
+    except BlockingIOError as exc:
+        raise SetupError(f'another setup is already running: {root}') from exc
+    with lock:
         yield
-    finally:
-        os.close(fd)
 
 
 def apply(root, args, assets):
@@ -724,11 +707,8 @@ def main(argv=None):
     try:
         if root.resolve() != root:
             parser.error('--state-dir must not have symlink components')
-        libc = os.confstr('CS_GNU_LIBC_VERSION') if sys.platform == 'linux' else None
-        if platform.machine() != 'x86_64' or not libc:
-            raise SetupError('native setup supports glibc Linux x86_64 only')
-        if tuple(int(part) for part in libc.split()[-1].split('.')[:2]) < (2, 34):
-            raise SetupError('speech.cpp requires glibc 2.34 or later')
+        if reason := host_build.unsupported_reason():
+            raise SetupError(reason)
         if (sys.implementation.name != 'cpython' or not (3, 12) <= sys.version_info[:2] <= (3, 14)
                 or sysconfig.get_config_var('Py_GIL_DISABLED')):
             raise SetupError('run this script with standard (non-free-threaded) CPython 3.12–3.14')

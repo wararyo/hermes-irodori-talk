@@ -1,4 +1,4 @@
-"""Linux ランチャーを Gateway アダプターの寿命に結び付ける。"""
+"""ランチャーを Gateway アダプターの寿命に結び付ける。"""
 import asyncio
 import logging
 import sys
