@@ -52,7 +52,7 @@ def make_roles(env):
     state, models, profile = (Path(env[key]) for key in ("IRODORI_TALK_LAUNCH_STATE_DIR", "IRODORI_TALK_LAUNCH_MODEL_DIR", "HERMES_HOME"))
     voice = env["IRODORI_TALK_LAUNCH_VOICE_SAMPLE"]
     if not voice:
-        bundled_voice = ROOT / "assets/mizuha/sample_voice.voice.gguf"
+        bundled_voice = ROOT / "assets/mizuha/mizuha.voice.gguf"
         if bundled_voice.is_file():
             voice = str(bundled_voice)
     ports = {name: int(env[f"IRODORI_TALK_LAUNCH_{name.upper()}_PORT"]) for name in ("http", "bridge", "speech")}

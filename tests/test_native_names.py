@@ -39,7 +39,7 @@ class NativeNamesTest(unittest.IsolatedAsyncioTestCase):
         state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with patch.object(RuntimeLayout, 'validate', return_value=None):
             _, (speech, _, server) = make_roles(launcher_env(load_settings({}.get, state), state))
-        bundled_voice = ROOT / 'assets/mizuha/sample_voice.voice.gguf'
+        bundled_voice = ROOT / 'assets/mizuha/mizuha.voice.gguf'
         self.assertTrue(bundled_voice.is_file() and bundled_voice.stat().st_size > 0)
         self.assertIn(f'sample_voice={bundled_voice}', speech.argv)
         faces = Path(server.env['IRODORI_TALK_PERSONA_FACES'])
