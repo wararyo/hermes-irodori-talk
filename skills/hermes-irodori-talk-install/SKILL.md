@@ -26,12 +26,27 @@ metadata:
 - **空き RAM**：`free -h` の available を確認します。モデル重みの合計が約 8.4 GB のため、available がそれを下回る場合は導入不可の目安として止め、理由を伝えます（目安であり、実使用量は保証しません）。
 - **ビルド環境**：Git、CMake 3.22.1 以上、Ninja、CTest、C/C++ コンパイラー、`glslc`、Vulkan 開発用ヘッダー／ライブラリー、実行時の Vulkan ローダー (`libvulkan.so.1`) と GPU 用 ICD／ドライバー。不足していれば、揃える手段を確認してから進みます（資材準備の `--check` が自動で表示します）。
 
-**Windows の場合**は、上の代わりに PowerShell で次を確認します。ビルド環境は要りません。
+**Windows の場合**は、上の代わりに次を確認します。ビルド環境は要りません。
 
-- **OS・CPU**：Windows の x64 版（`$env:PROCESSOR_ARCHITECTURE` が `AMD64`）。
-- **Python**：python.org か uv の x64 版 3.12〜3.14。`(Get-Command python).Source` が `WindowsApps` の下なら Microsoft Store 版なので使えません。別の Python を入れてよいか確認します。
-- **空き容量**：`Get-PSDrive C` の `Free` が 14 GiB 以上。
-- **空き RAM**：`(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory`（KB）が、モデル重みの約 8.4 GB を下回れば止めて伝えます。
+Windows の Hermes の端末は、PowerShell ではなく **Git Bash** のことがあります。`echo "$BASH_VERSION"` で版が表示されれば Git Bash です。このスキルの Windows 用コマンドは Git Bash で書いています。次の点に注意します。
+
+- PowerShell のコマンドは直接書かず、`powershell -NoProfile -Command '...'` で呼びます。**外側は必ずシングルクォート**にします。ダブルクォートでは `$_` や `$env:` を Bash が先に展開して壊れます。
+- `git -C` などの Windows のプログラムやファイル読み取りツールに渡すパスは、`/c/Users/...` ではなく `C:/Users/...` の形にします。`cygpath -m` で変換できます。
+- Windows のプログラムの出力は行末に `\r` が付きます。変数に入れるときは `tr -d '\r'` で取り除きます。
+
+```sh
+powershell -NoProfile -Command '$env:PROCESSOR_ARCHITECTURE'
+PY=python3   # 条件に合わなければ、使う python.exe の絶対パスに変える
+"$PY" -c 'import sys, venv, ensurepip; print(sys.version); print(sys.base_prefix)'
+df -h "$(cygpath -u "$LOCALAPPDATA")"
+powershell -NoProfile -Command '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'
+powershell -NoProfile -Command 'Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table -AutoSize'
+```
+
+- **OS・CPU**：`PROCESSOR_ARCHITECTURE` が `AMD64`。
+- **Python**：python.org か uv の x64 版 3.12〜3.14。`sys.base_prefix` に `WindowsApps` が含まれれば Microsoft Store 版なので使えません。別の Python を入れてよいか確認します。
+- **空き容量**：保存先のドライブに 14 GiB 以上。
+- **空き RAM**：`FreePhysicalMemory`（KB）が、モデル重みの約 8.4 GB を下回れば止めて伝えます。
 - **権限**：Gateway と準備のどちらも、管理者に昇格せずに動かします。
 - **GPU**：Vulkan に対応したディスプレイドライバー。CPU だけの構成は選べません。
 
@@ -141,7 +156,29 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 
 SenseVoice ASR は既定で入れます（ブラウザの音声認識が使えない端末でも発話を文字起こしできるようにするため）。入れない場合は `--with-asr` を外しますが、その場合はブラウザ音声認識に頼る形になります。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
 
-**Windows の場合**、4.3 と 4.4 は [運用手順の Windows の節](https://github.com/wararyo/hermes-irodori-talk/blob/main/docs/operations.md#windows)と同じ内容を、配置したプラグイン内の `docs/operations.md` で読んで行います。短い保存先を `state_dir` に設定し、`--build-native` は実行しません。4.6 以降のコマンドは、`h` を `hermes -p <プロファイル>` に読み替えれば同じです。
+**Windows の場合**、4.3 と 4.4 の代わりに次を Git Bash で実行します。`PROFILE`、`PIN`、`h` は 4.1 と 4.2、`PY` は 1 で決めたものです。既存の `state_dir` があれば、上書きせずに止めて確認します。
+
+```sh
+CONFIG=$(h config path | tr -d '\r')
+PLUGIN_DIR="$(dirname "$(cygpath -m "$CONFIG")")/plugins/hermes-irodori-talk"   # C:/... の形
+git -C "$PLUGIN_DIR" rev-parse HEAD   # PIN と一致すること
+h config get plugins.entries.hermes-irodori-talk.settings.state_dir   # 未設定であること
+STATE="$(cygpath -w "$LOCALAPPDATA")\\hermes-irodori-talk"   # 85 文字まで
+h config set plugins.entries.hermes-irodori-talk.settings.state_dir "$STATE"
+cd "$PLUGIN_DIR"
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --check
+```
+
+`--build-native` は実行しません。同意を得た操作だけを順に実行します。
+
+```sh
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python --with-asr
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-runtime
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models --with-asr
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
+```
+
+端末の呼び出しをまたぐと変数や関数は消えることがあります。その場合は、`h` や `STATE` などを毎回定義し直します。4.5 以降のコマンドは、そのまま Git Bash で使えます。PowerShell で実行する場合は、配置したプラグイン内の `docs/operations.md` の Windows の節を使います。
 
 ### 4.5 表情画像を作る（希望した場合）
 
