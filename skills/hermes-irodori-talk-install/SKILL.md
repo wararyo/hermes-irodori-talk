@@ -28,10 +28,12 @@ metadata:
 
 **Windows の場合**は、上の代わりに次を確認します。ビルド環境は要りません。
 
-Windows の Hermes の端末は、PowerShell ではなく **Git Bash** のことがあります。`echo "$BASH_VERSION"` で版が表示されれば Git Bash です。このスキルの Windows 用コマンドは Git Bash で書いています。次の点に注意します。
+Windows の Hermes の端末は、PowerShell ではなく **Git Bash** です。このスキルの Windows 用コマンドも Git Bash で書いています。`No shell found` と出て端末のコマンドを実行できない場合は、Hermes が使う bash がありません。利用者に、PowerShell で `hermes pm install` を実行するか、Hermes を入れ直すよう案内して止まります。
+
+コマンドを書くときは、次の点に注意します。
 
 - PowerShell のコマンドは直接書かず、`powershell -NoProfile -Command '...'` で呼びます。**外側は必ずシングルクォート**にします。ダブルクォートでは `$_` や `$env:` を Bash が先に展開して壊れます。
-- `git -C` などの Windows のプログラムやファイル読み取りツールに渡すパスは、`/c/Users/...` ではなく `C:/Users/...` の形にします。`cygpath -m` で変換できます。
+- `git -C` などの Windows のプログラムやファイル読み取りツールに渡すパスは、`/c/Users/...` ではなく `C:/Users/...` の形にします。Hermes は Git Bash のパスの自動変換を無効にしています。`cygpath -m` で変換できます。
 - Windows のプログラムの出力は行末に `\r` が付きます。変数に入れるときは `tr -d '\r'` で取り除きます。
 
 ```sh

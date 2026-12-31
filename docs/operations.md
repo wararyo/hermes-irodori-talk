@@ -107,7 +107,7 @@ SenseVoice ASR は既定で入れます。`--install-python` と `--download-mod
 
 ## Windows
 
-`0.2.0` 以降が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。Hermes の端末のような Git Bash から実行する場合は、書き方が違うので、[導入スキル](../skills/hermes-irodori-talk-install/SKILL.md)の Windows 用コマンドを使ってください。
+`0.2.0` 以降が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。Hermes の端末は Git Bash で、書き方が違います。そこから実行する場合は、[導入スキル](../skills/hermes-irodori-talk-install/SKILL.md)の Windows 用コマンドを使ってください。
 
 1. **Python を用意します。** python.org か uv の x64 版 CPython 3.12–3.14 を使います。Microsoft Store 版は、下の `STATE` に書き込めないため使えません。Visual Studio は要りません。
 
