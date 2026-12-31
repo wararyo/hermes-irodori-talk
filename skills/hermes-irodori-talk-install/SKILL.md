@@ -210,7 +210,22 @@ h config set platforms.hermes-irodori-talk.enabled false   # stopped hermes-irod
 h config set platforms.hermes-irodori-talk.enabled true    # started hermes-irodori-talk と表示される
 ```
 
-起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
+起動には時間がかかります。モデルを読み込むため、初回は1〜2分ほど待ちます（NVIDIA RTX A4000 を載せた Windows 機では、初回の読み込みに約41秒、2回目は約5秒かかりました。ストレージや GPU で変わります）。**読み込み中は、ポートが開いていても `/healthz` は応答せずタイムアウトします。** 故障ではないので、入れ直しや再起動をせずに待ちます。次は最長で約3分待つので、端末のタイムアウトを200秒以上にして実行します。
+
+```sh
+end=$((SECONDS + 180))
+until curl --disable -fsS --max-time 5 http://127.0.0.1:18765/healthz; do
+  [ "$SECONDS" -lt "$end" ] || { echo "まだ準備できていません"; break; }
+  sleep 3
+done
+```
+
+3分たっても準備できないときは、最後の curl のエラーで見分けます。
+
+- **タイムアウト（28）**：まだ読み込み中です。`STATE/server.stderr.log` の末尾に、今回の起動分の `モデルの準備ができました` が出るまで待ちます（前回の起動分も残っています）。ランタイムは既定で最長15分（`startup_timeout`）待ちます。
+- **接続できない（7）**：ランタイムが起動していません。`h logs gateway -n 100` で理由を確認し、上の「platform の入れ直し」を試します。
+
+準備ができたら `/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
 
 音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送られます。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。
 
