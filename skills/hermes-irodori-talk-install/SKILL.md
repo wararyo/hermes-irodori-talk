@@ -26,12 +26,29 @@ metadata:
 - **空き RAM**：`free -h` の available を確認します。モデル重みの合計が約 8.4 GB のため、available がそれを下回る場合は導入不可の目安として止め、理由を伝えます（目安であり、実使用量は保証しません）。
 - **ビルド環境**：Git、CMake 3.22.1 以上、Ninja、CTest、C/C++ コンパイラー、`glslc`、Vulkan 開発用ヘッダー／ライブラリー、実行時の Vulkan ローダー (`libvulkan.so.1`) と GPU 用 ICD／ドライバー。不足していれば、揃える手段を確認してから進みます（資材準備の `--check` が自動で表示します）。
 
-**Windows の場合**は、上の代わりに PowerShell で次を確認します。ビルド環境は要りません。
+**Windows の場合**は、上の代わりに次を確認します。ビルド環境は要りません。
 
-- **OS・CPU**：Windows の x64 版（`$env:PROCESSOR_ARCHITECTURE` が `AMD64`）。
-- **Python**：python.org か uv の x64 版 3.12〜3.14。`(Get-Command python).Source` が `WindowsApps` の下なら Microsoft Store 版なので使えません。別の Python を入れてよいか確認します。
-- **空き容量**：`Get-PSDrive C` の `Free` が 14 GiB 以上。
-- **空き RAM**：`(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory`（KB）が、モデル重みの約 8.4 GB を下回れば止めて伝えます。
+Windows の Hermes の端末は、PowerShell ではなく **Git Bash** です。このスキルの Windows 用コマンドも Git Bash で書いています。`No shell found` と出て端末のコマンドを実行できない場合は、Hermes が使う bash がありません。利用者に、PowerShell で `hermes pm install` を実行するか、Hermes を入れ直すよう案内して止まります。
+
+コマンドを書くときは、次の点に注意します。
+
+- PowerShell のコマンドは直接書かず、`powershell -NoProfile -Command '...'` で呼びます。**外側は必ずシングルクォート**にします。ダブルクォートでは `$_` や `$env:` を Bash が先に展開して壊れます。
+- `git -C` などの Windows のプログラムやファイル読み取りツールに渡すパスは、`/c/Users/...` ではなく `C:/Users/...` の形にします。Hermes は Git Bash のパスの自動変換を無効にしています。`cygpath -m` で変換できます。
+- Windows のプログラムの出力は行末に `\r` が付きます。変数に入れるときは `tr -d '\r'` で取り除きます。
+
+```sh
+powershell -NoProfile -Command '$env:PROCESSOR_ARCHITECTURE'
+PY=python3   # 条件に合わなければ、使う python.exe の絶対パスに変える
+"$PY" -c 'import sys, venv, ensurepip; print(sys.version); print(sys.base_prefix)'
+df -h "$(cygpath -u "$LOCALAPPDATA")"
+powershell -NoProfile -Command '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'
+powershell -NoProfile -Command 'Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table -AutoSize'
+```
+
+- **OS・CPU**：`PROCESSOR_ARCHITECTURE` が `AMD64`。
+- **Python**：python.org か uv の x64 版 3.12〜3.14。`sys.base_prefix` に `WindowsApps` が含まれれば Microsoft Store 版なので使えません。別の Python を入れてよいか確認します。
+- **空き容量**：保存先のドライブに 14 GiB 以上。
+- **空き RAM**：`FreePhysicalMemory`（KB）が、モデル重みの約 8.4 GB を下回れば止めて伝えます。
 - **権限**：Gateway と準備のどちらも、管理者に昇格せずに動かします。
 - **GPU**：Vulkan に対応したディスプレイドライバー。CPU だけの構成は選べません。
 
@@ -39,7 +56,7 @@ metadata:
 
 ## 2. 導入条件を確認する
 
-- **別端末アクセスの手段**：Tailscale Serve / Cloudflare Tunnel の有無を確認します。どちらも無ければ、**LAN 内（または同一ホストのループバック）からのみ**アクセス可能になります。その旨を次の確認事項に含めます。公衆インターネットへの直公開、内部ポートの転送はしません。
+- **別端末アクセスの手段**：会話画面は `127.0.0.1` だけで待ち受けるため、そのままでは**ホスト上のブラウザからしか開けません**。同じ LAN の端末から `http://<ホストの LAN IP>:18765` を開いてもつながらず、ブラウザのマイクにも HTTPS が必要です。スマートフォン等で使うには、アクセスを制限した HTTPS が要ります。Tailscale Serve か、Cloudflare Access などの認証を付けた Cloudflare Tunnel を使えるか確認し、次の確認事項に含めます。公衆インターネットへの直公開、内部ポートの転送はしません。
 - **GPU の可否**：Vulkan が使える GPU と `/dev/dri/renderD*` への実行ユーザーの権限があるかを確認します（資材準備の `--check` が表示し、GPU デバイス自体は開きません）。使えなければ **CPU 構成**で進めます。その場合もビルドは可能ですが、レイテンシーが大きくなり実用性は未検証であることを伝えます。
 - **人格（SOUL.md）**：対象プロファイルの `SOUL.md` を読みます。
   - Hermes の初期設定、またはそれにほとんど近い内容であれば、同梱サンプルの **「音梨みずは」**（人格文・声・10種の表情を同梱）での利用を案内します。表示名 `name` を「音梨みずは」にし、声と表情は同梱素材を既定で使います。
@@ -56,7 +73,7 @@ metadata:
 - モデル等（必須 GGUF 3本、SenseVoice ASR、配布 ZIP、wheel、ビルド用ソース）をダウンロードしてよいか
 - Hermes を起動している間、一定の VRAM または RAM を使い続けることになるが構わないか（待機時・ピーク時の使用量は未計測であることも伝えます）
 - 人格について：既定の「音梨みずは」でよいか、別の人格／アバター画像や音声データを使うか
-- Tailscale Serve や Cloudflare Tunnel を使わない場合、LAN 内のみでのアクセスとなるが構わないか
+- どこから使うか：「このホストのブラウザだけ」か「スマートフォン等の別端末からも（アクセスを制限した HTTPS の設定が必要）」。「LAN 内のみ」は選択肢に出しません
 - 使用するモデルが従量課金制の場合、料金が発生すること（多くの場合、1会話あたり 0.2 円程度が目安）
 
 ## 4. 導入
@@ -141,7 +158,29 @@ python3 -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
 
 SenseVoice ASR は既定で入れます（ブラウザの音声認識が使えない端末でも発話を文字起こしできるようにするため）。入れない場合は `--with-asr` を外しますが、その場合はブラウザ音声認識に頼る形になります。`--check` が終了コード `0` でも、ドライバーと音声合成の実動作は別に確認します。
 
-**Windows の場合**、4.3 と 4.4 は [運用手順の Windows の節](https://github.com/wararyo/hermes-irodori-talk/blob/main/docs/operations.md#windows)と同じ内容を、配置したプラグイン内の `docs/operations.md` で読んで行います。短い保存先を `state_dir` に設定し、`--build-native` は実行しません。4.6 以降のコマンドは、`h` を `hermes -p <プロファイル>` に読み替えれば同じです。
+**Windows の場合**、4.3 と 4.4 の代わりに次を Git Bash で実行します。`PROFILE`、`PIN`、`h` は 4.1 と 4.2、`PY` は 1 で決めたものです。既存の `state_dir` があれば、上書きせずに止めて確認します。
+
+```sh
+CONFIG=$(h config path | tr -d '\r')
+PLUGIN_DIR="$(dirname "$(cygpath -m "$CONFIG")")/plugins/hermes-irodori-talk"   # C:/... の形
+git -C "$PLUGIN_DIR" rev-parse HEAD   # PIN と一致すること
+h config get plugins.entries.hermes-irodori-talk.settings.state_dir   # 未設定であること
+STATE="$(cygpath -w "$LOCALAPPDATA")\\hermes-irodori-talk"   # 85 文字まで
+h config set plugins.entries.hermes-irodori-talk.settings.state_dir "$STATE"
+cd "$PLUGIN_DIR"
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --check
+```
+
+`--build-native` は実行しません。同意を得た操作だけを順に実行します。
+
+```sh
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --install-python --with-asr
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-runtime
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --apply --download-models --with-asr
+"$PY" -B scripts/setup_runtime.py --state-dir "$STATE" --check --with-asr
+```
+
+端末の呼び出しをまたぐと変数や関数は消えることがあります。その場合は、`h` や `STATE` などを毎回定義し直します。4.5 以降のコマンドは、そのまま Git Bash で使えます。PowerShell で実行する場合は、配置したプラグイン内の `docs/operations.md` の Windows の節を使います。
 
 ### 4.5 表情画像を作る（希望した場合）
 
@@ -155,11 +194,38 @@ SenseVoice ASR は既定で入れます（ブラウザの音声認識が使え�
 h config set plugins.entries.hermes-irodori-talk.settings.name "音梨みずは"
 # 必要に応じて persona / voice_sample を設定する
 h plugins enable --no-allow-tool-override hermes-irodori-talk
-h config set platforms.hermes-irodori-talk.enabled true
+# runtime_enabled を先に設定する。platforms は稼働中の Gateway に即時反映されることがあり、逆順だと起動しない
 h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
+h config set platforms.hermes-irodori-talk.enabled true
 ```
 
-このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は、利用者に影響を確認してから所有プロファイルで再起動します（二重起動しません）。起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
+このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ再起動が必要です。
+
+**Hermes の会話の中から Gateway を再起動しません。** この会話も同じ Gateway で動いているため、`gateway restart` は `Refusing to restart the gateway` と拒否されます。`--yes` を付けると会話ごと中断するので使いません。先に下の「platform の入れ直し」を試し、それでも反映されなければ、影響を伝えたうえで、利用者に Gateway の外の端末から所有プロファイルで再起動してもらいます。
+
+platform の入れ直しは、会話を切らずに音声ランタイムだけを起動し直す方法です。ログが `connected (degraded)` のままで 3 つのポートがどれも開かないときや、起動後に設定を変えたときに使います。音声で通話中なら、終わってから実行します。
+
+```sh
+h config set platforms.hermes-irodori-talk.enabled false   # stopped hermes-irodori-talk と表示される
+h config set platforms.hermes-irodori-talk.enabled true    # started hermes-irodori-talk と表示される
+```
+
+起動には時間がかかります。モデルを読み込むため、初回は1〜2分ほど待ちます（NVIDIA RTX A4000 を載せた Windows 機では、初回の読み込みに約41秒、2回目は約5秒かかりました。ストレージや GPU で変わります）。**読み込み中は、ポートが開いていても `/healthz` は応答せずタイムアウトします。** 故障ではないので、入れ直しや再起動をせずに待ちます。次は最長で約3分待つので、端末のタイムアウトを200秒以上にして実行します。
+
+```sh
+end=$((SECONDS + 180))
+until curl --disable -fsS --max-time 5 http://127.0.0.1:18765/healthz; do
+  [ "$SECONDS" -lt "$end" ] || { echo "まだ準備できていません"; break; }
+  sleep 3
+done
+```
+
+3分たっても準備できないときは、最後の curl のエラーで見分けます。
+
+- **タイムアウト（28）**：まだ読み込み中です。`STATE/server.stderr.log` の末尾に、今回の起動分の `モデルの準備ができました` が出るまで待ちます（前回の起動分も残っています）。ランタイムは既定で最長15分（`startup_timeout`）待ちます。
+- **接続できない（7）**：ランタイムが起動していません。`h logs gateway -n 100` で理由を確認し、上の「platform の入れ直し」を試します。
+
+準備ができたら `/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
 
 音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送られます。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。
 
@@ -167,7 +233,7 @@ h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
 
 - 固定した版と SHA、対象プロファイル、どの段階まで同意・確認できたかを伝えます。起動した場合は会話画面の URL、止め方、録音と外部送信の設定を伝えます。
 - **Tailscale Serve を使う場合は、有効化コマンドの実行をお願いします。** ネットワーク設定は利用者自身の端末で実行してもらうのが原則です。案内するコマンドの例：`tailscale serve --bg http://127.0.0.1:18765`（実行後に表示される HTTPS URL がスマートフォン等からのアクセス先になります）。
-- スマートフォン等でアクセスできる URL を案内します。Tailscale 利用時は上の HTTPS URL、LAN のみの場合は同一 LAN 内で `http://<ホストの LAN IP>:18765` です。
+- アクセスできる URL を案内します。ホスト上のブラウザでは `http://127.0.0.1:18765/`、別端末では設定した HTTPS の URL です。HTTPS を設定していなければ、別端末からは使えないことを伝えます。LAN IP の URL は案内しません。
 - 止め方は次です（ブラウザを閉じるだけでは子プロセスは止まりません）。
 
 ```sh

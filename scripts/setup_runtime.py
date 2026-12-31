@@ -731,7 +731,7 @@ def apply(root, args, assets):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        'After setup and consent, change runtime_enabled and restart Gateway to apply it. '
+        'After setup and consent, change runtime_enabled, then turn the platform off and on or restart Gateway to apply it. '
         'Wait for active voice to finish before restarting; edits do not disable its deadline.'))
     parser.add_argument('--state-dir', type=Path, required=True, help='absolute plugin data directory (ctx.state.data_dir)')
     parser.add_argument('--model-dir', type=Path, help='verify an existing private Gemma directory (match model_dir in Gateway); never download into it')

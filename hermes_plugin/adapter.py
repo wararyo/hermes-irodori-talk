@@ -12,6 +12,8 @@ from .settings import ROOT, ConfigError, load_settings
 from .supervisor import Supervisor
 
 _LOG = logging.getLogger(__name__)
+DISABLED_HINT = ("after setup and consent, set runtime_enabled to true, "
+                 "then turn the platform off and on or restart Gateway")
 
 
 class IrodoriTalkAdapter(BasePlatformAdapter):
@@ -43,7 +45,7 @@ class IrodoriTalkAdapter(BasePlatformAdapter):
 
     @property
     def DEGRADED_STATUS_MESSAGE(self):
-        message = ("after setup and consent, enable runtime_enabled and restart Gateway"
+        message = (DISABLED_HINT
                    if self.state == "disabled" else "see the Gateway log")
         return f"voice runtime is {self.state}; {message}"
 
@@ -64,15 +66,20 @@ class IrodoriTalkAdapter(BasePlatformAdapter):
         # True は監督の受付を示す。モデルの読み込みで Gateway を待たせない。
         return True
 
+    def _disable(self):
+        # runtime_enabled は接続時にしか読まない。後から有効にしても起動しない理由をログに残す。
+        self._idle_state = "disabled"
+        _LOG.warning("Irodori voice runtime not started: runtime_enabled is false; %s", DISABLED_HINT)
+
     async def _start_runtime(self):
         try:
             gate = self._get_config("runtime_enabled", False)
             if gate is False:
-                self._idle_state = "disabled"
+                self._disable()
                 return
             options = load_settings(self._get_config, self._data_dir)
             if not options.runtime_enabled:
-                self._idle_state = "disabled"
+                self._disable()
                 return
             await asyncio.to_thread(RuntimeLayout(options).validate)
             self._supervisor = Supervisor(

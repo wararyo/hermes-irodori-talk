@@ -107,7 +107,7 @@ SenseVoice ASR は既定で入れます。`--install-python` と `--download-mod
 
 ## Windows
 
-`0.2.0` 以降が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。
+`0.2.0` 以降が対象です。上の手順のうち、プラグインの無効インストールまでは同じで、データの保存先の確認と資材の準備だけを次に置き換えます。PowerShell で、Gateway と同じユーザーで、管理者に昇格せずに実行します。Gateway も管理者として動かさないでください。Hermes の端末は Git Bash で、書き方が違います。そこから実行する場合は、[導入スキル](../skills/hermes-irodori-talk-install/SKILL.md)の Windows 用コマンドを使ってください。
 
 1. **Python を用意します。** python.org か uv の x64 版 CPython 3.12–3.14 を使います。Microsoft Store 版は、下の `STATE` に書き込めないため使えません。Visual Studio は要りません。
 
@@ -139,12 +139,13 @@ SenseVoice ASR は既定で入れます。`--install-python` と `--download-mod
 
 ```sh
 h plugins enable --no-allow-tool-override hermes-irodori-talk
-h config set platforms.hermes-irodori-talk.enabled true
 h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
+h config set platforms.hermes-irodori-talk.enabled true
 ```
 
 - プラグインの有効化はコードの読み込み許可、`platforms.hermes-irodori-talk.enabled` は Gateway へのアダプターの接続、`runtime_enabled` はモデルを含むランタイム起動への明示的な opt-in です。`runtime_enabled` の既定値は `false` です。
-- このプロファイルを配信する Gateway がまだなければ、別の端末ウィンドウで `hermes -p "$PROFILE" gateway run` を実行します。すでにいる場合は二重起動せず、利用者に稼働中のタスク・別プロファイルへの影響を確認して、その Gateway を再起動します。前面起動なら起動端末から終了して起動し直し、既設サービスなら Gateway の外のシェルから **所有プロファイル**で `hermes -p "$OWNER_PROFILE" gateway restart` を使います。`gateway status` / `gateway list` で所有者を確認してください。
+- **`runtime_enabled` を先に設定します。** 稼働中の Gateway は `platforms` の変更をその場で反映することがあり、アダプターは接続時に一度だけ `runtime_enabled` を読みます。逆の順にすると、音声ランタイムは起動しないまま `connected (degraded)` になります。その場合は `platforms.hermes-irodori-talk.enabled` を `false` にしてから `true` に戻すと、接続し直して起動します。
+- このプロファイルを配信する Gateway がまだなければ、別の端末ウィンドウで `hermes -p "$PROFILE" gateway run` を実行します。すでにいる場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ、利用者に稼働中のタスク・別プロファイルへの影響を確認して、その Gateway を再起動します。前面起動なら起動端末から終了して起動し直し、既設サービスなら Gateway の外のシェルから **所有プロファイル**で `hermes -p "$OWNER_PROFILE" gateway restart` を使います。`gateway status` / `gateway list` で所有者を確認してください。Hermes の会話の中からは再起動できません。その会話も Gateway で動いているため拒否され、`--yes` を付けると会話ごと中断します。
 - `scripts/launch_native.py` は Gateway から所有者ソケットを継承して動きます。直接実行したり、別のデーモンとして登録したりしません。会話画面は既定 `127.0.0.1:18765` です。別端末への公開は設定されません。
 
 ## 無効化とメモリーの解放
@@ -156,7 +157,7 @@ h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled false
 h config set platforms.hermes-irodori-talk.enabled false
 ```
 
-前面の所有 Gateway を終了するか、既設サービスなら影響を確認して Gateway の外のシェルから `hermes -p "$OWNER_PROFILE" gateway stop` を実行します。他の機能を使い続けるときは、無効の設定でその Gateway を再起動します。後述のポートから応答がなくなり、音声ランタイムの子プロセス `speech`・ブリッジ・セッションサーバーが消え、GPU のメモリー表示が戻ることを確認します。戻らない場合は、別のワークロードを止めずにプロセス所有者とログを調べます。プラグインのコードも読ませたくないときは、停止後に `h plugins disable hermes-irodori-talk`。記録やモデルはこの操作では削除しません。
+前面の所有 Gateway を終了するか、既設サービスなら影響を確認して Gateway の外のシェルから `hermes -p "$OWNER_PROFILE" gateway stop` を実行します。他の機能を使い続けるときは、`platforms` の設定時に `Running gateway applied it now: stopped hermes-irodori-talk` と表示されれば、Gateway を動かしたまま音声ランタイムだけが止まっています。表示されなければ、無効の設定でその Gateway を再起動します。後述のポートから応答がなくなり、音声ランタイムの子プロセス `speech`・ブリッジ・セッションサーバーが消え、GPU のメモリー表示が戻ることを確認します。戻らない場合は、別のワークロードを止めずにプロセス所有者とログを調べます。プラグインのコードも読ませたくないときは、停止後に `h plugins disable hermes-irodori-talk`。記録やモデルはこの操作では削除しません。
 
 ## 診断
 
@@ -169,7 +170,7 @@ curl --disable -fsS http://127.0.0.1:18765/healthz
 curl --disable -fsS http://127.0.0.1:18765/api/info
 ```
 
-`plugins config` は対話端末では設定エディターなので、診断だけなら値を変えずに閉じます。`http_port` を変えたときは URL に反映し、3 ポートには別々の空きポートを選びます。`/healthz` の `{"status":"ok"}` と `/api/info` の `protocol: 2` は音声サーバーの確認で、委譲先の接続と実通話の証拠ではありません。ログは `STATE/{speech,bridge,server}.stderr.log` と `STATE/bridge.log` も対象です。`voice_runtime_not_ready`、ポート競合、状態ディレクトリのロック、render ノードの権限、資材の不足を切り分けてください。同じ `STATE` への並行起動や準備はしません。診断のためにトークン、認証設定、録音、写真、会話ログを送らないでください。
+`plugins config` は対話端末では設定エディターなので、診断だけなら値を変えずに閉じます。`http_port` を変えたときは URL に反映し、3 ポートには別々の空きポートを選びます。起動直後はモデルの読み込みに1〜2分ほどかかることがあり、その間はポートが開いていても `/healthz` が応答せずタイムアウトします。接続自体を拒否されるときは、ランタイムが起動していません。`/healthz` の `{"status":"ok"}` と `/api/info` の `protocol: 2` は音声サーバーの確認で、委譲先の接続と実通話の証拠ではありません。ログは `STATE/{speech,bridge,server}.stderr.log` と `STATE/bridge.log` も対象です。`voice_runtime_not_ready`、ポート競合、状態ディレクトリのロック、render ノードの権限、資材の不足を切り分けてください。同じ `STATE` への並行起動や準備はしません。診断のためにトークン、認証設定、録音、写真、会話ログを送らないでください。
 
 実通話を試すときは、録音をオフにしたまま、ブラウザでマイクを許可して短く挨拶します。返答の途中で言い直し、音声が止まって聞き直すことを確かめます。Hermes への依頼は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の Gateway でのみ送信されます。画面が開いたことと、声が返ったことは分けて記録してください。
 
@@ -181,7 +182,7 @@ curl --disable -fsS http://127.0.0.1:18765/api/info
 - 自分のアバターは、使用許可のある通常の画像ファイルを `STATE/faces/neutral.png`（WebP、PNG、JPEG 対応）などとして置きます。表情はすべて任意で、足りないものは `neutral` で、neutral も無ければある画像で代用します。使える画像が1枚も無ければ水面の表示になります。同梱の表情より状態領域の `faces/` が優先されます。同梱の表情を使わず水面表示にしたい場合は、空の `faces` ディレクトリを作成します。
 - 自分の声の見本は本人の許可を得た WAV または対応する `voice.gguf` の絶対パスを `voice_sample` に設定します。同梱の声より設定が優先されます。非標準の人格・声・顔はホスト内だけで使い、外部への共有やプロバイダーへのアップロードはしません。
 
-設定と素材の変更は停止中に行い、同意がある場合だけ起動し直します。[権利確認](rights.md)と [プライバシー](privacy.md)も参照してください。
+設定と素材の変更は停止中に行い、同意がある場合だけ起動し直します。`platforms.hermes-irodori-talk.enabled` を `false` にすると止まり、`true` に戻すと新しい設定で起動します。[権利確認](rights.md)と [プライバシー](privacy.md)も参照してください。
 
 ## 更新・切り戻し
 
