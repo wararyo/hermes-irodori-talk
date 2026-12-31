@@ -160,7 +160,18 @@ h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
 h config set platforms.hermes-irodori-talk.enabled true
 ```
 
-このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ、利用者に影響を確認してから所有プロファイルで再起動します。ログが `connected (degraded)` のままで 3 つのポートがどれも開かないときは、`platforms.hermes-irodori-talk.enabled` を `false` にしてから `true` に戻します。起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
+このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ再起動が必要です。
+
+**Hermes の会話の中から Gateway を再起動しません。** この会話も同じ Gateway で動いているため、`gateway restart` は `Refusing to restart the gateway` と拒否されます。`--yes` を付けると会話ごと中断するので使いません。先に下の「platform の入れ直し」を試し、それでも反映されなければ、影響を伝えたうえで、利用者に Gateway の外の端末から所有プロファイルで再起動してもらいます。
+
+platform の入れ直しは、会話を切らずに音声ランタイムだけを起動し直す方法です。ログが `connected (degraded)` のままで 3 つのポートがどれも開かないときや、起動後に設定を変えたときに使います。音声で通話中なら、終わってから実行します。
+
+```sh
+h config set platforms.hermes-irodori-talk.enabled false   # stopped hermes-irodori-talk と表示される
+h config set platforms.hermes-irodori-talk.enabled true    # started hermes-irodori-talk と表示される
+```
+
+起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
 
 音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送られます。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。
 
