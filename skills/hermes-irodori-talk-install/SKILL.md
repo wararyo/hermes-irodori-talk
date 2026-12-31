@@ -155,11 +155,12 @@ SenseVoice ASR は既定で入れます（ブラウザの音声認識が使え�
 h config set plugins.entries.hermes-irodori-talk.settings.name "音梨みずは"
 # 必要に応じて persona / voice_sample を設定する
 h plugins enable --no-allow-tool-override hermes-irodori-talk
-h config set platforms.hermes-irodori-talk.enabled true
+# runtime_enabled を先に設定する。platforms は稼働中の Gateway に即時反映されることがあり、逆順だと起動しない
 h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
+h config set platforms.hermes-irodori-talk.enabled true
 ```
 
-このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は、利用者に影響を確認してから所有プロファイルで再起動します（二重起動しません）。起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
+このプロファイルを配信する Gateway が無ければ別端末で `hermes -p "$PROFILE" gateway run` を案内します。稼働中の Gateway がある場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ、利用者に影響を確認してから所有プロファイルで再起動します。ログが `connected (degraded)` のままで 3 つのポートがどれも開かないときは、`platforms.hermes-irodori-talk.enabled` を `false` にしてから `true` に戻します。起動後は `http://127.0.0.1:18765/healthz` と `/api/info` を確認します（成功しても GPU・音声・委譲の実動作確認とは取り違えません）。
 
 音声からの Hermes への委譲は、認証済みプロファイルで `approvals.single_query_mode` が `deny` の場合にのみ送られます。ブリッジにツールごとの例外はなく、人の承認が必要な操作は拒否されます。
 

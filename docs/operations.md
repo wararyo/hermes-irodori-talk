@@ -139,12 +139,13 @@ SenseVoice ASR は既定で入れます。`--install-python` と `--download-mod
 
 ```sh
 h plugins enable --no-allow-tool-override hermes-irodori-talk
-h config set platforms.hermes-irodori-talk.enabled true
 h config set plugins.entries.hermes-irodori-talk.settings.runtime_enabled true
+h config set platforms.hermes-irodori-talk.enabled true
 ```
 
 - プラグインの有効化はコードの読み込み許可、`platforms.hermes-irodori-talk.enabled` は Gateway へのアダプターの接続、`runtime_enabled` はモデルを含むランタイム起動への明示的な opt-in です。`runtime_enabled` の既定値は `false` です。
-- このプロファイルを配信する Gateway がまだなければ、別の端末ウィンドウで `hermes -p "$PROFILE" gateway run` を実行します。すでにいる場合は二重起動せず、利用者に稼働中のタスク・別プロファイルへの影響を確認して、その Gateway を再起動します。前面起動なら起動端末から終了して起動し直し、既設サービスなら Gateway の外のシェルから **所有プロファイル**で `hermes -p "$OWNER_PROFILE" gateway restart` を使います。`gateway status` / `gateway list` で所有者を確認してください。
+- **`runtime_enabled` を先に設定します。** 稼働中の Gateway は `platforms` の変更をその場で反映することがあり、アダプターは接続時に一度だけ `runtime_enabled` を読みます。逆の順にすると、音声ランタイムは起動しないまま `connected (degraded)` になります。その場合は `platforms.hermes-irodori-talk.enabled` を `false` にしてから `true` に戻すと、接続し直して起動します。
+- このプロファイルを配信する Gateway がまだなければ、別の端末ウィンドウで `hermes -p "$PROFILE" gateway run` を実行します。すでにいる場合は二重起動しません。`platforms` の設定時に `Running gateway applied it now: started hermes-irodori-talk` と表示されれば反映済みで、再起動は不要です。表示されなければ、利用者に稼働中のタスク・別プロファイルへの影響を確認して、その Gateway を再起動します。前面起動なら起動端末から終了して起動し直し、既設サービスなら Gateway の外のシェルから **所有プロファイル**で `hermes -p "$OWNER_PROFILE" gateway restart` を使います。`gateway status` / `gateway list` で所有者を確認してください。
 - `scripts/launch_native.py` は Gateway から所有者ソケットを継承して動きます。直接実行したり、別のデーモンとして登録したりしません。会話画面は既定 `127.0.0.1:18765` です。別端末への公開は設定されません。
 
 ## 無効化とメモリーの解放

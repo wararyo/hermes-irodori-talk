@@ -291,6 +291,39 @@ class NativeLifecycleTest(unittest.IsolatedAsyncioTestCase):
         path.write_text(json.dumps({'sid': 'live', 'wrap_at': time.time() - 1, 'expires_at': time.time() + 60}))
         self.assertIsNone(hook(session_id='live'))
 
+    async def test_runtime_enabled_after_connect_is_logged_and_applied_on_reconnect(self):
+        import hermes_plugin
+        from hermes_plugin.runtime import RuntimeLayout
+
+        class FakeBase:
+            def __init__(self, config, _platform):
+                self.config = config
+            def _mark_connected(self):
+                pass
+            def _mark_disconnected(self):
+                pass
+
+        profile = {}
+        ctx = mock.Mock(get_config=profile.get, state=SimpleNamespace(data_dir=self.state, profile_home=self.state))
+        hermes_plugin.register(ctx)
+        modules = {'gateway.config': SimpleNamespace(Platform=str),
+                   'gateway.platforms.base': SimpleNamespace(BasePlatformAdapter=FakeBase, SendResult=SimpleNamespace)}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(RuntimeLayout, 'validate'):
+            adapter = ctx.register_platform.call_args.kwargs['adapter_factory'](SimpleNamespace(enabled=True))
+            from hermes_plugin import adapter as adapter_module
+            with mock.patch.object(adapter_module, 'Supervisor', return_value=self.supervisor()) as supervisor:
+                self.addAsyncCleanup(adapter.disconnect)
+                with self.assertLogs(adapter_module._LOG, 'WARNING') as logs:
+                    self.assertTrue(await adapter.connect())
+                    await self.until(lambda: adapter.state == 'disabled')
+                self.assertIn('runtime_enabled is false', logs.output[0])
+                profile['runtime_enabled'] = True
+                self.assertEqual(adapter.state, 'disabled')
+                supervisor.assert_not_called()
+                await adapter.disconnect()
+                self.assertTrue(await adapter.connect())
+                await self.until(lambda: adapter.state == 'ready')
+
     async def test_real_bridge_uses_the_reserved_listener(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
